@@ -5,6 +5,7 @@ enum WatchSnapshotBridgeKeys {
     static let payloadData = "payscope.watch.snapshot.data.v1"
     static let generatedAt = "payscope.watch.snapshot.generatedAt.v1"
     static let requestSnapshot = "requestSnapshot"
+    static let userInitiated = "userInitiated"
     static let reloadComplications = "reloadComplications"
     static let reloadIOSWidgets = "reloadIOSWidgets"
 }

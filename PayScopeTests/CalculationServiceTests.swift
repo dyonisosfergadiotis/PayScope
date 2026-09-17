@@ -579,6 +579,36 @@ final class CalculationServiceTests: XCTestCase {
         XCTAssertEqual(try? result.get(), 6 * 3600 + 10 * 60)
     }
 
+    func testCalendarHoursUsesCurrentComputationForCreditedDayInWithBreakMode() {
+        let cachedAutoCredit = 3 * 3600 + 13 * 60
+        let currentCredit = 5 * 3600 + 42 * 60
+        let entry = DayEntry(date: Date(), type: .sick, manualWorkedSeconds: cachedAutoCredit)
+
+        let displayed = CalculationService().calendarHoursSeconds(
+            for: entry,
+            computedSeconds: currentCredit,
+            breakMode: .withBreak
+        )
+
+        XCTAssertEqual(displayed, currentCredit)
+    }
+
+    func testCalendarHoursWithBreakUsesGrossDurationForWorkShift() {
+        let start = dateFrom(year: 2026, month: 9, day: 18)
+        let entry = DayEntry(date: start, type: .work)
+        entry.shiftStart = start
+        entry.shiftEnd = start.addingTimeInterval(6 * 3600)
+        entry.breakSeconds = 30 * 60
+
+        let displayed = CalculationService().calendarHoursSeconds(
+            for: entry,
+            computedSeconds: 5 * 3600 + 30 * 60,
+            breakMode: .withBreak
+        )
+
+        XCTAssertEqual(displayed, 6 * 3600)
+    }
+
     func testLegalBreakToleranceCorrectionAtNineHoursWindow() {
         let entry = DayEntry(date: Date(), type: .work, manualWorkedSeconds: 9 * 3600 + 12 * 60)
         let result = CalculationService().workedSeconds(for: entry)

@@ -1782,7 +1782,8 @@ private struct PayScopeLiveActivityLockScreenContent: View {
                 .padding(.vertical, 2)
         case .upcoming:
             upcomingContent
-                .padding(16)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background {
                     PayScopeLiveActivityEdgeFade(accent: accent)
@@ -2038,42 +2039,98 @@ private struct PayScopeLiveActivityLockScreenContent: View {
     }
 
     private var upcomingContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: context.state.shiftCategoryIcon)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(accent)
+                    .frame(width: 15)
+
                 Text("Nächste Schicht")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10, weight: .bold))
                     .textCase(.uppercase)
                     .tracking(0.7)
-                    .foregroundStyle(.white.opacity(0.52))
+                    .foregroundStyle(.white.opacity(0.58))
+                    .lineLimit(1)
 
                 Spacer(minLength: 8)
 
-                Image(systemName: context.state.shiftCategoryIcon)
-                    .font(.system(size: 13, weight: .semibold))
+                Text(upcomingShiftTitle)
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
                     .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
 
-            Text(nextShiftAbsoluteWeekdayDateString(context.attributes.timelineStart))
-                .font(.system(size: 18, weight: .bold, design: .rounded))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.66)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(nextShiftAbsoluteWeekdayDateString(context.attributes.timelineStart))
+                    .font(.system(size: 18, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.66)
+                    .layoutPriority(1)
 
-            HStack {
-                Text(timeString(context.attributes.timelineStart))
-                Spacer(minLength: 8)
-                Text(hhmmString(from: context.state.nextShiftDurationSeconds))
-                Spacer(minLength: 8)
-                Text(endTimeString(
-                    start: context.attributes.timelineStart,
-                    end: context.attributes.timelineEnd,
-                    fallback: context.attributes.timelineEnd
-                ))
+                Spacer(minLength: 4)
+
+                Text(context.attributes.timelineStart, style: .relative)
+                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
             }
-            .font(.system(size: 12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.58))
-            .lineLimit(1)
+
+            HStack(spacing: 8) {
+                upcomingMetric(
+                    title: "Start",
+                    value: timeString(context.attributes.timelineStart),
+                    alignment: .leading
+                )
+
+                upcomingMetric(
+                    title: "Ende",
+                    value: endTimeString(
+                        start: context.attributes.timelineStart,
+                        end: context.attributes.timelineEnd,
+                        fallback: context.attributes.timelineEnd
+                    ),
+                    alignment: .center
+                )
+
+                upcomingMetric(
+                    title: "Dauer",
+                    value: "\(hhmmString(from: context.state.nextShiftDurationSeconds)) h",
+                    alignment: .trailing
+                )
+            }
         }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var upcomingShiftTitle: String {
+        context.attributes.title
+            .replacingOccurrences(of: " heute", with: "")
+            .replacingOccurrences(of: " läuft", with: "")
+    }
+
+    private func upcomingMetric(
+        title: String,
+        value: String,
+        alignment: Alignment
+    ) -> some View {
+        VStack(alignment: alignment.horizontal, spacing: 1) {
+            Text(title)
+                .font(.system(size: 8, weight: .bold, design: .rounded))
+                .textCase(.uppercase)
+                .tracking(0.4)
+                .foregroundStyle(.white.opacity(0.38))
+
+            Text(value)
+                .font(.system(size: 12, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.white.opacity(0.76))
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+        }
+        .frame(maxWidth: .infinity, alignment: alignment)
     }
 
     @ViewBuilder
@@ -2543,49 +2600,37 @@ private struct PayScopeLiveActivityDynamicIslandLeadingContent: View {
         case .completed:
             HStack(spacing: 7) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 18, weight: .black))
+                    .font(.system(size: 17, weight: .black))
                     .foregroundStyle(accent)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Fertig")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
-
-                    Text("Schicht beendet")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                }
+                Text("Fertig")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
             }
         case .upcoming:
             HStack(spacing: 7) {
-                PayScopeDynamicIslandProgressRing(
-                    progress: 0,
-                    iconName: context.state.shiftCategoryIcon,
-                    accent: accent
-                )
+                Image(systemName: context.state.shiftCategoryIcon)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(accent)
+                    .frame(width: 17)
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Nächste")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-
-                    Text("Schicht")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
+                Text("Nächste")
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
             }
         case .active:
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Start")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.58))
+            HStack(spacing: 7) {
+                Image(systemName: context.state.isPaused ? "pause.fill" : context.state.shiftCategoryIcon)
+                    .font(.system(size: 13, weight: .black))
+                    .foregroundStyle(accent)
+                    .frame(width: 16)
 
-                Text(timeString(context.attributes.timelineStart))
-                    .font(.system(size: 15, weight: .black, design: .rounded).monospacedDigit())
+                Text(dynamicIslandShiftTitle)
+                    .font(.system(size: 12, weight: .bold, design: .rounded))
                     .foregroundStyle(.white)
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
@@ -2593,42 +2638,19 @@ private struct PayScopeLiveActivityDynamicIslandLeadingContent: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
+
+    private var dynamicIslandShiftTitle: String {
+        context.attributes.title
+            .replacingOccurrences(of: " heute", with: "")
+            .replacingOccurrences(of: " läuft", with: "")
+    }
 }
 
 private struct PayScopeLiveActivityDynamicIslandCenterContent: View {
     let context: ActivityViewContext<PayScope_WidgetsAttributes>
 
-    private var accent: Color {
-        liveActivityAccent(for: context.state)
-    }
-
     var body: some View {
-        switch liveActivityPhase(for: context) {
-        case .active:
-            VStack(spacing: 1) {
-                Text("Dauer")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.58))
-
-                Text(activeDurationText)
-                    .font(.system(size: 17, weight: .black, design: .rounded).monospacedDigit())
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.64)
-            }
-            .frame(maxWidth: .infinity)
-        case .completed, .upcoming:
-            EmptyView()
-        }
-    }
-
-    private var activeDurationText: String {
-        if context.state.isTimedShift == false {
-            return "offen"
-        }
-
-        let seconds = max(0, Int(context.attributes.timelineEnd.timeIntervalSince(context.attributes.timelineStart)))
-        return "\(hhmmString(from: seconds)) h"
+        EmptyView()
     }
 }
 
@@ -2646,51 +2668,34 @@ private struct PayScopeLiveActivityDynamicIslandTrailingContent: View {
                 Text(currencyString(cents: context.state.completedPayCents))
                     .font(.caption.monospacedDigit().weight(.black))
                     .foregroundStyle(accent)
-
-                Text(context.state.nextShiftStart.map(nextShiftInlineString) ?? "Nicht geplant")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
             }
         case .upcoming:
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(nextShiftInlineString(context.attributes.timelineStart))
-                    .font(.caption.monospacedDigit().weight(.black))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-
-                Text(hhmmString(from: context.state.nextShiftDurationSeconds))
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(accent)
-            }
+            Text(timeString(context.attributes.timelineStart))
+                .font(.system(size: 17, weight: .black, design: .rounded).monospacedDigit())
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
         case .active:
-            VStack(alignment: .trailing, spacing: 1) {
-                Text("Ende")
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white.opacity(0.58))
-
-                Text(activeEndText)
-                    .font(.system(size: 15, weight: .black, design: .rounded).monospacedDigit())
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            .frame(maxWidth: .infinity, alignment: .trailing)
+            activeCountdown
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
-    private var activeEndText: String {
+    @ViewBuilder
+    private var activeCountdown: some View {
         if context.state.isTimedShift == false {
-            return "offen"
+            Text("offen")
+                .font(.system(size: 15, weight: .black, design: .rounded).monospacedDigit())
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+        } else {
+            RemainingTimerText(end: context.attributes.timelineEnd)
+                .font(.system(size: 15, weight: .black, design: .rounded).monospacedDigit())
+                .foregroundStyle(accent)
+                .lineLimit(1)
+                .minimumScaleFactor(0.58)
         }
-
-        return endTimeString(
-            start: context.attributes.timelineStart,
-            end: context.attributes.timelineEnd,
-            fallback: context.attributes.timelineEnd
-        )
     }
 }
 
@@ -2711,53 +2716,92 @@ private struct PayScopeLiveActivityDynamicIslandBottomContent: View {
     private func content(at now: Date) -> some View {
         switch liveActivityPhase(for: context, now: now) {
         case .completed:
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "calendar.badge.clock")
-                    Text(completedNextShiftSummary)
-                    Spacer(minLength: 8)
-                    Text(hhmmString(from: context.state.workedTodaySeconds))
-                }
-                .font(.caption2.monospacedDigit().weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-
-                PayScopeLiveActivityProgressBar(accent: accent, progress: 1, height: 3)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            completedSummary
         case .upcoming:
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "clock.badge")
-                    Text(shiftArrowRangeString(
-                        start: context.attributes.timelineStart,
-                        end: context.attributes.timelineEnd
-                    ))
-                    Spacer(minLength: 8)
-                    Text(hhmmString(from: context.state.nextShiftDurationSeconds))
-                }
-                .font(.caption2.monospacedDigit().weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-
-                PayScopeLiveActivityProgressBar(accent: accent, progress: 0, height: 3)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            upcomingSummary
         case .active:
+            activeSummary(now: now)
+        }
+    }
+
+    private func activeSummary(now: Date) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(timeString(context.attributes.timelineStart))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Text(activeEndTimeText)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.62))
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+
             PayScopeLiveActivityProgressBar(
                 accent: accent,
                 progress: liveActivityProgress(for: context, now: now),
-                height: 4
+                height: 3.5
             )
-            .frame(maxWidth: .infinity)
         }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var activeEndTimeText: String {
+        if context.state.isTimedShift == false {
+            return "offen"
+        }
+
+        return endTimeString(
+            start: context.attributes.timelineStart,
+            end: context.attributes.timelineEnd,
+            fallback: context.attributes.timelineEnd
+        )
+    }
+
+    private var upcomingSummary: some View {
+        Text("\(upcomingShiftTitle) · \(upcomingDateText)")
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .foregroundStyle(.white.opacity(0.62))
+            .lineLimit(1)
+            .minimumScaleFactor(0.72)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var upcomingShiftTitle: String {
+        context.attributes.title
+            .replacingOccurrences(of: " heute", with: "")
+            .replacingOccurrences(of: " läuft", with: "")
+    }
+
+    private var upcomingDateText: String {
+        nextShiftDayLabel(context.attributes.timelineStart)
+            ?? nextShiftAbsoluteWeekdayDateString(context.attributes.timelineStart)
+    }
+
+    private var completedSummary: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+            Image(systemName: "calendar.badge.clock")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(accent)
+                .frame(width: 14)
+
+            Text(completedNextShiftSummary)
+                .layoutPriority(1)
+        }
+        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
+        .foregroundStyle(.white.opacity(0.58))
+        .lineLimit(1)
+        .minimumScaleFactor(0.72)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var completedNextShiftSummary: String {
         guard let nextShiftStart = context.state.nextShiftStart else {
-            return "Nächste offen"
+            return "Keine nächste Schicht"
         }
 
         return "Nächste \(nextShiftInlineString(nextShiftStart))"

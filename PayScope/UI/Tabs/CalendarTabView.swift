@@ -2773,18 +2773,11 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
     }
 
     private func calendarCellHoursSeconds(for entry: DayEntry, result: ComputationResult?) -> Int {
-        switch settings.effectiveCalendarHoursBreakMode {
-        case .withoutBreak:
-            return secondsFromResult(result)
-        case .withBreak:
-            if let manual = entry.manualWorkedSeconds {
-                return max(0, manual)
-            }
-            if let start = entry.shiftStart, let end = entry.shiftEnd, end > start {
-                return max(0, Int(end.timeIntervalSince(start)))
-            }
-            return secondsFromResult(result)
-        }
+        service.calendarHoursSeconds(
+            for: entry,
+            computedSeconds: secondsFromResult(result),
+            breakMode: settings.effectiveCalendarHoursBreakMode
+        )
     }
 
     private func secondsFromResult(_ result: ComputationResult?) -> Int {

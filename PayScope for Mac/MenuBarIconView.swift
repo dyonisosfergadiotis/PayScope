@@ -59,9 +59,6 @@ struct MenuBarIconView: View {
             return nil
         }
         let calendar = Calendar.current
-        let entriesByDate = entriesLookup(from: snapshot.dayEntries, calendar: calendar)
-        let resolvedSettings = makeSettings(from: snapshot.settings)
-        let todayKey = referenceDate.localDayKey(calendar: calendar)
 
         if let active = activeShiftEntry(in: snapshot.dayEntries, at: referenceDate) {
             return MenuBarIndicator(
@@ -70,30 +67,20 @@ struct MenuBarIconView: View {
             )
         }
 
-        if let today = entriesByDate[todayKey] {
-            switch today.type {
-            case .work, .manual:
-                if let end = activeShiftEnd(for: today, at: referenceDate) {
-                    return MenuBarIndicator(
-                        icon: today.type.icon,
-                        text: countdownText(until: end, referenceDate: referenceDate)
-                    )
-                }
-            case .vacation, .holiday, .sick:
-                let seconds = daySeconds(for: today, entriesByDate: entriesByDate, settings: resolvedSettings, calendar: calendar)
-                return MenuBarIndicator(
-                    icon: today.type.icon,
-                    text: Formatters.hhmmString(seconds: seconds)
-                )
-            }
+        guard let next = snapshot.dayEntries
+            .filter({ $0.type == .work || $0.type == .manual })
+            .filter({ entry in
+                guard let start = entry.shiftStart, let end = entry.shiftEnd else { return false }
+                return end > start && start > referenceDate
+            })
+            .min(by: { ($0.shiftStart ?? .distantFuture) < ($1.shiftStart ?? .distantFuture) }),
+              let start = next.shiftStart else {
+            return nil
         }
 
-        return nextEntryIndicator(
-            after: referenceDate,
-            entries: snapshot.dayEntries,
-            entriesByDate: entriesByDate,
-            settings: resolvedSettings,
-            calendar: calendar
+        return MenuBarIndicator(
+            icon: next.type.icon,
+            text: nextWorkStartText(for: start, referenceDate: referenceDate, calendar: calendar)
         )
     }
 
@@ -356,12 +343,12 @@ struct MenuBarIconView: View {
     ) -> MenuBarIndicator? {
         let candidate = entries.compactMap { entry -> NextEntryCandidate? in
             switch entry.type {
-            case .work:
+            case .work, .manual:
                 guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start, start > referenceDate else {
                     return nil
                 }
                 return NextEntryCandidate(entry: entry, startDate: start)
-            case .manual, .vacation, .holiday, .sick:
+            case .vacation, .holiday, .sick:
                 let dayStart = entry.date.startOfDayLocal(calendar: calendar)
                 guard dayStart > referenceDate else { return nil }
                 return NextEntryCandidate(entry: entry, startDate: dayStart)
@@ -371,7 +358,7 @@ struct MenuBarIconView: View {
 
         guard let candidate else { return nil }
 
-        if candidate.entry.type == .work {
+        if candidate.entry.type == .work || candidate.entry.type == .manual {
             return MenuBarIndicator(
                 icon: candidate.entry.type.icon,
                 text: nextWorkStartText(for: candidate.startDate, referenceDate: referenceDate, calendar: calendar)

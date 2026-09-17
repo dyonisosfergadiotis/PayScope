@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 extension Notification.Name {
+    static let menuBarSnapshotReloadRequested = Notification.Name("menuBarSnapshotReloadRequested")
     static let menuBarSnapshotDidReload = Notification.Name("menuBarSnapshotDidReload")
     static let menuBarSnapshotReloadFailed = Notification.Name("menuBarSnapshotReloadFailed")
 }
@@ -157,6 +158,36 @@ enum ThemeAccent: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum ShiftCategoryColor: String, Codable {
+    case monochrome
+    case mint
+    case sage
+    case sky
+    case aqua
+    case lavender
+    case lilac
+    case blush
+    case peach
+    case butter
+    case coral
+
+    var color: Color {
+        switch self {
+        case .monochrome: return .primary
+        case .mint: return Color(red: 0.22, green: 0.78, blue: 0.56)
+        case .sage: return Color(red: 0.46, green: 0.72, blue: 0.30)
+        case .sky: return Color(red: 0.24, green: 0.58, blue: 0.92)
+        case .aqua: return Color(red: 0.16, green: 0.72, blue: 0.78)
+        case .lavender: return Color(red: 0.52, green: 0.42, blue: 0.88)
+        case .lilac: return Color(red: 0.70, green: 0.38, blue: 0.86)
+        case .blush: return Color(red: 0.90, green: 0.32, blue: 0.54)
+        case .peach: return Color(red: 0.94, green: 0.52, blue: 0.30)
+        case .butter: return Color(red: 0.88, green: 0.70, blue: 0.16)
+        case .coral: return Color(red: 0.90, green: 0.34, blue: 0.30)
+        }
+    }
+}
+
 enum CalendarCellDisplayMode: String, Codable, CaseIterable, Identifiable {
     case dot
     case hours
@@ -264,6 +295,11 @@ final class Settings {
     var holidayFixedSeconds: Int?
     var scheduledWorkdaysCount: Int = 5
     var themeAccent: ThemeAccent = ThemeAccent.system
+    var workCategoryColor: ShiftCategoryColor?
+    var manualCategoryColor: ShiftCategoryColor?
+    var vacationCategoryColor: ShiftCategoryColor?
+    var holidayCategoryColor: ShiftCategoryColor?
+    var sickCategoryColor: ShiftCategoryColor?
     var calendarCellDisplayMode: CalendarCellDisplayMode?
     var calendarHoursBreakMode: CalendarHoursBreakMode?
     var showCalendarWeekNumbers: Bool?
@@ -296,6 +332,11 @@ final class Settings {
         holidayFixedSeconds: Int? = nil,
         scheduledWorkdaysCount: Int = 5,
         themeAccent: ThemeAccent = .system,
+        workCategoryColor: ShiftCategoryColor? = nil,
+        manualCategoryColor: ShiftCategoryColor? = .lavender,
+        vacationCategoryColor: ShiftCategoryColor? = .monochrome,
+        holidayCategoryColor: ShiftCategoryColor? = .peach,
+        sickCategoryColor: ShiftCategoryColor? = .blush,
         calendarCellDisplayMode: CalendarCellDisplayMode? = .dot,
         calendarHoursBreakMode: CalendarHoursBreakMode = .withoutBreak,
         showCalendarWeekNumbers: Bool = false,
@@ -327,6 +368,11 @@ final class Settings {
         self.holidayFixedSeconds = holidayFixedSeconds.map { max(0, $0) }
         self.scheduledWorkdaysCount = min(max(scheduledWorkdaysCount, 1), 7)
         self.themeAccent = themeAccent
+        self.workCategoryColor = workCategoryColor
+        self.manualCategoryColor = manualCategoryColor
+        self.vacationCategoryColor = vacationCategoryColor
+        self.holidayCategoryColor = holidayCategoryColor
+        self.sickCategoryColor = sickCategoryColor
         self.calendarCellDisplayMode = calendarCellDisplayMode
         self.calendarHoursBreakMode = calendarHoursBreakMode
         self.showCalendarWeekNumbers = showCalendarWeekNumbers
@@ -346,6 +392,21 @@ final class Settings {
 }
 
 extension Settings {
+    func categoryColor(for type: DayType) -> Color {
+        switch type {
+        case .work:
+            return workCategoryColor?.color ?? themeAccent.color
+        case .manual:
+            return (manualCategoryColor ?? .lavender).color
+        case .vacation:
+            return (vacationCategoryColor ?? .monochrome).color
+        case .holiday:
+            return (holidayCategoryColor ?? .peach).color
+        case .sick:
+            return (sickCategoryColor ?? .blush).color
+        }
+    }
+
     var effectiveVacationCreditingMode: VacationCreditingMode {
         vacationCreditingMode ?? .lookback13Weeks
     }

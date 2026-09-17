@@ -11,6 +11,7 @@ final class WatchShiftViewModel: NSObject, ObservableObject {
     private let decoder = JSONDecoder()
     private let session: WCSession?
     private var didRequestAfterActivation = false
+    private var pendingManualRequestAfterActivation = false
 
     override init() {
         snapshot = WatchShiftSnapshotCache.load()
@@ -24,21 +25,34 @@ final class WatchShiftViewModel: NSObject, ObservableObject {
     }
 
     func requestSnapshot() {
+        requestSnapshot(triggeredByUser: true)
+    }
+
+    func refreshAutomatically() {
+        requestSnapshot(triggeredByUser: false)
+    }
+
+    private func requestSnapshot(triggeredByUser: Bool) {
         guard let session else { return }
 
-        DispatchQueue.main.async {
-            self.isReloading = true
-            self.lastReloadFailed = false
+        if triggeredByUser {
+            DispatchQueue.main.async {
+                self.isReloading = true
+                self.lastReloadFailed = false
+            }
         }
 
         let message: [String: Any] = [
             WatchSnapshotBridgeKeys.requestSnapshot: true,
+            WatchSnapshotBridgeKeys.userInitiated: triggeredByUser,
             WatchSnapshotBridgeKeys.reloadIOSWidgets: true
         ]
 
         guard session.activationState == .activated else {
+            if triggeredByUser {
+                pendingManualRequestAfterActivation = true
+            }
             session.activate()
-            finishReloadAfterDelay(failed: false)
             return
         }
 
@@ -46,16 +60,22 @@ final class WatchShiftViewModel: NSObject, ObservableObject {
             session.sendMessage(message) { [weak self] reply in
                 guard let self else { return }
                 let didApplyFreshSnapshot = self.apply(context: reply, allowsStaleSnapshot: false)
-                self.finishReloadAfterDelay(failed: false, delay: didApplyFreshSnapshot ? 0.55 : 2.0)
+                if triggeredByUser {
+                    self.finishReloadAfterDelay(failed: false, delay: didApplyFreshSnapshot ? 0.55 : 1.0)
+                }
             } errorHandler: { [weak self] _ in
                 self?.apply(context: session.receivedApplicationContext)
                 self?.queueBackgroundSnapshotRequest(message, on: session)
-                self?.finishReloadAfterDelay(failed: true)
+                if triggeredByUser {
+                    self?.finishReloadAfterDelay(failed: true)
+                }
             }
         } else {
             apply(context: session.receivedApplicationContext)
             queueBackgroundSnapshotRequest(message, on: session)
-            finishReloadAfterDelay(failed: false)
+            if triggeredByUser {
+                finishReloadAfterDelay(failed: true)
+            }
         }
     }
 
@@ -105,9 +125,24 @@ extension WatchShiftViewModel: WCSessionDelegate {
         error: Error?
     ) {
         apply(context: session.receivedApplicationContext)
-        guard activationState == .activated, error == nil, !didRequestAfterActivation else { return }
+        guard activationState == .activated, error == nil else {
+            if pendingManualRequestAfterActivation {
+                pendingManualRequestAfterActivation = false
+                finishReloadAfterDelay(failed: true)
+            }
+            return
+        }
+
+        if pendingManualRequestAfterActivation {
+            pendingManualRequestAfterActivation = false
+            didRequestAfterActivation = true
+            requestSnapshot(triggeredByUser: true)
+            return
+        }
+
+        guard !didRequestAfterActivation else { return }
         didRequestAfterActivation = true
-        requestSnapshot()
+        refreshAutomatically()
     }
 
     func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
@@ -124,7 +159,7 @@ extension WatchShiftViewModel: WCSessionDelegate {
 
     func sessionReachabilityDidChange(_ session: WCSession) {
         guard session.isReachable else { return }
-        requestSnapshot()
+        refreshAutomatically()
     }
 
     #if os(iOS)

@@ -40,6 +40,11 @@ enum CloudKitReadRecordKeys {
         case holidayFixedSeconds
         case scheduledWorkdaysCount
         case themeAccent
+        case workCategoryColor
+        case manualCategoryColor
+        case vacationCategoryColor
+        case holidayCategoryColor
+        case sickCategoryColor
         case calendarCellDisplayMode
         case calendarHoursBreakMode
         case showCalendarWeekNumbers
@@ -110,6 +115,11 @@ struct CloudSnapshot: Codable, Equatable {
         let holidayFixedSeconds: Int?
         let scheduledWorkdaysCount: Int
         let themeAccent: ThemeAccent
+        let workCategoryColor: ShiftCategoryColor?
+        let manualCategoryColor: ShiftCategoryColor?
+        let vacationCategoryColor: ShiftCategoryColor?
+        let holidayCategoryColor: ShiftCategoryColor?
+        let sickCategoryColor: ShiftCategoryColor?
         let calendarCellDisplayMode: CalendarCellDisplayMode?
         let calendarHoursBreakMode: CalendarHoursBreakMode?
         let showCalendarWeekNumbers: Bool?
@@ -176,6 +186,8 @@ actor CloudKitReadService {
     static let shared = CloudKitReadService()
     private static let legacyTimeSegmentRecordType = "timesegment"
     private static let backgroundSyncRadiusMonths = 3
+    private static let menuBarWeeksPerWindow = 2
+    private static let menuBarMaximumWindows = 26
 
     private struct SegmentPayload {
         let start: Date
@@ -188,24 +200,10 @@ actor CloudKitReadService {
     private let privateDatabase = CKContainer.default().privateCloudDatabase
 
     func fetchSnapshot(in interval: DateInterval? = nil) async throws -> CloudSnapshot {
-        let accountStatus = try await container.accountStatus()
-        switch accountStatus {
-        case .available:
-            break
-        case .noAccount:
-            throw CloudKitReadServiceError.noAccount
-        case .restricted:
-            throw CloudKitReadServiceError.accountRestricted
-        case .temporarilyUnavailable:
-            throw CloudKitReadServiceError.temporarilyUnavailable
-        case .couldNotDetermine:
-            throw CloudKitReadServiceError.couldNotDetermineAccountStatus
-        @unknown default:
-            throw CloudKitReadServiceError.accountUnavailable
-        }
+        try await verifyAccountAvailability()
 
         let syncInterval = interval ?? Self.defaultSyncInterval()
-        let settings = try? await fetchSettingsSingleton()
+        let settings = try await fetchSettingsSingleton()
 
         async let dayEntries = fetchDayEntries(in: syncInterval)
         async let netConfigs = fetchNetWageConfigs(in: syncInterval)
@@ -217,6 +215,79 @@ actor CloudKitReadService {
             netWageConfigs: (try? await netConfigs) ?? [],
             holidays: (try? await holidays) ?? []
         )
+    }
+
+    /// Loads only the two calendar weeks relevant to the menu-bar display. If no
+    /// active or upcoming shift exists there, the next two-week window is tried.
+    func fetchMenuBarSnapshot(
+        referenceDate: Date = Date(),
+        calendar: Calendar = .current
+    ) async throws -> CloudSnapshot {
+        try await verifyAccountAvailability()
+
+        let settings = try await fetchSettingsSingleton()
+        let firstWeekStart = calendar.dateInterval(of: .weekOfYear, for: referenceDate)?.start
+            ?? calendar.startOfDay(for: referenceDate)
+
+        for windowIndex in 0..<Self.menuBarMaximumWindows {
+            let weekOffset = windowIndex * Self.menuBarWeeksPerWindow
+            let start = calendar.date(byAdding: .weekOfYear, value: weekOffset, to: firstWeekStart)
+                ?? firstWeekStart
+            let end = calendar.date(
+                byAdding: .weekOfYear,
+                value: Self.menuBarWeeksPerWindow,
+                to: start
+            ) ?? start.addingTimeInterval(14 * 86_400)
+            let interval = DateInterval(start: start, end: end)
+            let dayEntries = try await fetchDayEntries(in: interval)
+
+            if dayEntries.contains(where: { isMenuBarShift($0, relevantAt: referenceDate) }) {
+                return CloudSnapshot(
+                    settings: settings,
+                    dayEntries: dayEntries,
+                    netWageConfigs: [],
+                    holidays: []
+                )
+            }
+        }
+
+        return CloudSnapshot(
+            settings: settings,
+            dayEntries: [],
+            netWageConfigs: [],
+            holidays: []
+        )
+    }
+
+    private func verifyAccountAvailability() async throws {
+        let accountStatus = try await container.accountStatus()
+        switch accountStatus {
+        case .available:
+            return
+        case .noAccount:
+            throw CloudKitReadServiceError.noAccount
+        case .restricted:
+            throw CloudKitReadServiceError.accountRestricted
+        case .temporarilyUnavailable:
+            throw CloudKitReadServiceError.temporarilyUnavailable
+        case .couldNotDetermine:
+            throw CloudKitReadServiceError.couldNotDetermineAccountStatus
+        @unknown default:
+            throw CloudKitReadServiceError.accountUnavailable
+        }
+    }
+
+    private func isMenuBarShift(
+        _ entry: CloudSnapshot.DayEntryPayload,
+        relevantAt referenceDate: Date
+    ) -> Bool {
+        guard entry.type == .work,
+              let start = entry.shiftStart,
+              let end = entry.shiftEnd,
+              end > start else {
+            return false
+        }
+        return end > referenceDate
     }
 
     private static func defaultSyncInterval(referenceDate: Date = Date(), calendar: Calendar = .current) -> DateInterval {
@@ -729,6 +800,16 @@ actor CloudKitReadService {
         let holidayFixedSeconds = (record[CloudKitReadRecordKeys.Settings.holidayFixedSeconds.rawValue] as? NSNumber)?.intValue
         let scheduledWorkdaysCount = min(max((record[CloudKitReadRecordKeys.Settings.scheduledWorkdaysCount.rawValue] as? NSNumber)?.intValue ?? 5, 1), 7)
         let themeAccent = ThemeAccent(rawValue: record[CloudKitReadRecordKeys.Settings.themeAccent.rawValue] as? String ?? "") ?? .blue
+        let workCategoryColor = (record[CloudKitReadRecordKeys.Settings.workCategoryColor.rawValue] as? String)
+            .flatMap(ShiftCategoryColor.init(rawValue:))
+        let manualCategoryColor = (record[CloudKitReadRecordKeys.Settings.manualCategoryColor.rawValue] as? String)
+            .flatMap(ShiftCategoryColor.init(rawValue:))
+        let vacationCategoryColor = (record[CloudKitReadRecordKeys.Settings.vacationCategoryColor.rawValue] as? String)
+            .flatMap(ShiftCategoryColor.init(rawValue:))
+        let holidayCategoryColor = (record[CloudKitReadRecordKeys.Settings.holidayCategoryColor.rawValue] as? String)
+            .flatMap(ShiftCategoryColor.init(rawValue:))
+        let sickCategoryColor = (record[CloudKitReadRecordKeys.Settings.sickCategoryColor.rawValue] as? String)
+            .flatMap(ShiftCategoryColor.init(rawValue:))
         let calendarCellDisplayMode = CalendarCellDisplayMode(rawValue: record[CloudKitReadRecordKeys.Settings.calendarCellDisplayMode.rawValue] as? String ?? "")
         let calendarHoursBreakMode = CalendarHoursBreakMode(rawValue: record[CloudKitReadRecordKeys.Settings.calendarHoursBreakMode.rawValue] as? String ?? "")
         let showCalendarWeekNumbers = (record[CloudKitReadRecordKeys.Settings.showCalendarWeekNumbers.rawValue] as? NSNumber)?.boolValue
@@ -761,6 +842,11 @@ actor CloudKitReadService {
             holidayFixedSeconds: holidayFixedSeconds,
             scheduledWorkdaysCount: scheduledWorkdaysCount,
             themeAccent: themeAccent,
+            workCategoryColor: workCategoryColor,
+            manualCategoryColor: manualCategoryColor,
+            vacationCategoryColor: vacationCategoryColor,
+            holidayCategoryColor: holidayCategoryColor,
+            sickCategoryColor: sickCategoryColor,
             calendarCellDisplayMode: calendarCellDisplayMode,
             calendarHoursBreakMode: calendarHoursBreakMode,
             showCalendarWeekNumbers: showCalendarWeekNumbers,

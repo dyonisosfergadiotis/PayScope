@@ -942,5 +942,6 @@ extension Date {
 }
 extension Notification.Name {
     static let dayEntriesDidChange = Notification.Name("LocalDayEntryStore.dayEntriesDidChange")
+    static let settingsDidChange = Notification.Name("CloudKitService.settingsDidChange")
     static let tipEntriesDidChange = Notification.Name("LocalTipEntryStore.tipEntriesDidChange")
 }

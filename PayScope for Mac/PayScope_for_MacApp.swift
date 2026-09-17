@@ -1,225 +1,255 @@
 import AppKit
 import SwiftUI
 
-enum MenuBarActions {
-    static func reloadFromICloud() async {
-        print("PayScopeMac CloudReload: start")
-        do {
-            let snapshot = try await CloudKitReadService.shared.fetchSnapshot()
-            print("PayScopeMac CloudReload: fetched settings=\(snapshot.settings != nil) entries=\(snapshot.dayEntries.count) netConfigs=\(snapshot.netWageConfigs.count) holidays=\(snapshot.holidays.count)")
-            await LocalCloudSnapshotStore.shared.save(snapshot: snapshot)
-            await MainActor.run {
-                print("PayScopeMac CloudReload: posting success notification")
-                NotificationCenter.default.post(name: .menuBarSnapshotDidReload, object: snapshot)
-            }
-        } catch {
-            await MainActor.run {
-                print("PayScopeMac CloudReload: failed \(error)")
-                NotificationCenter.default.post(name: .menuBarSnapshotReloadFailed, object: error)
-            }
-        }
-    }
+private final class PayScopeFloatingPanel: NSPanel {
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let popover = NSPopover()
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let panelWidth: CGFloat = 328
+    private let initialPanelHeight: CGFloat = 300
+    private let panel = PayScopeFloatingPanel(
+        contentRect: .zero,
+        styleMask: [.borderless, .nonactivatingPanel],
+        backing: .buffered,
+        defer: false
+    )
+
     private var statusItem: NSStatusItem?
-    private var snapshotReloadTimer: Timer?
-    private var statusItemDiagnosticsTimer: Timer?
-    private var statusItemDiagnosticsTick = 0
+    private var clockTimer: Timer?
+    private var cloudRefreshTimer: Timer?
+    private var outsideClickMonitor: Any?
+    private var latestSnapshot: CloudSnapshot?
 
-    private lazy var contextMenu: NSMenu = {
-        let menu = NSMenu()
-        menu.delegate = self
+    private static let nextShiftFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.dateFormat = "dd.MM - HH:mm"
+        return formatter
+    }()
 
-        let reloadItem = NSMenuItem(title: "Reload", action: #selector(reloadFromICloud), keyEquivalent: "")
-        reloadItem.target = self
-        menu.addItem(reloadItem)
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(title: "Quit", action: #selector(quitApp), keyEquivalent: "")
-        quitItem.target = self
-        menu.addItem(quitItem)
-
-        return menu
+    private static let nextShiftTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.dateFormat = "HH:mm"
+        return formatter
     }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        print("PayScopeMac AppDelegate: applicationDidFinishLaunching")
-        print("PayScopeMac AppDelegate: pid=\(ProcessInfo.processInfo.processIdentifier) bundleID=\(Bundle.main.bundleIdentifier ?? "<nil>") activationPolicy=\(NSApp.activationPolicy().rawValue)")
-        print("PayScopeMac AppDelegate: screens=\(NSScreen.screens.map { "frame=\($0.frame) visible=\($0.visibleFrame)" }.joined(separator: " | "))")
-        configurePopover()
+        configurePanel()
         configureStatusItem()
+        configureUpdates()
+        reloadCachedSnapshot()
     }
 
-    private func configurePopover() {
-        print("PayScopeMac Popover: configure start")
-        popover.behavior = .transient
-        popover.animates = true
-        popover.contentViewController = NSHostingController(
-            rootView: ContentView()
+    func applicationWillTerminate(_ notification: Notification) {
+        clockTimer?.invalidate()
+        cloudRefreshTimer?.invalidate()
+        if let outsideClickMonitor {
+            NSEvent.removeMonitor(outsideClickMonitor)
+        }
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    private func configurePanel() {
+        panel.setContentSize(NSSize(width: panelWidth, height: initialPanelHeight))
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .statusBar
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.isReleasedWhenClosed = false
+        panel.animationBehavior = .utilityWindow
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.contentView = NSHostingView(
+            rootView: ContentView { [weak self] height in
+                self?.resizePanel(to: height)
+            }
                 .environment(\.locale, Locale(identifier: "de_DE"))
         )
-        popover.contentSize = NSSize(width: 360, height: 420)
-        print("PayScopeMac Popover: configured size=\(popover.contentSize)")
+    }
+
+    private func resizePanel(to preferredHeight: CGFloat) {
+        let height = min(max(preferredHeight, 180), 420)
+        guard abs(panel.frame.height - height) >= 0.5 else { return }
+
+        let topEdge = panel.frame.maxY
+        panel.setContentSize(NSSize(width: panelWidth, height: height))
+        panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: topEdge - height))
     }
 
     private func configureStatusItem() {
-        print("PayScopeMac StatusItem: configure start")
-        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        guard let button = statusItem.button else {
-            print("PayScopeMac StatusItem: missing button")
-            return
-        }
-        print("PayScopeMac StatusItem: button created frame=\(button.frame)")
-
-        button.toolTip = "PayScope"
-        button.imagePosition = .imageLeft
-        button.alignment = .center
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        guard let button = item.button else { return }
 
         button.target = self
-        button.action = #selector(handleStatusItemClick(_:))
-        button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        button.action = #selector(togglePanel(_:))
+        button.sendAction(on: .leftMouseUp)
+        button.imagePosition = .imageLeft
+        button.alignment = .center
+        button.toolTip = "PayScope"
 
-        self.statusItem = statusItem
-        applyNativeStatusItem(icon: "clock.badge.checkmark", text: nil, reason: "initial")
-        loadCachedSnapshotForStatusItem(reason: "launch")
-        snapshotReloadTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
-            self?.loadCachedSnapshotForStatusItem(reason: "timer")
+        statusItem = item
+        applyStatusItem(icon: "clock.badge.checkmark", text: nil)
+    }
+
+    private func configureUpdates() {
+        let clockTimer = Timer(
+            timeInterval: 1,
+            repeats: true
+        ) { [weak self] _ in
+            self?.updateStatusItem()
         }
-        statusItemDiagnosticsTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.printStatusItemDiagnostics(reason: "timer")
+        RunLoop.main.add(clockTimer, forMode: .common)
+        self.clockTimer = clockTimer
+
+        let cloudRefreshTimer = Timer(
+            timeInterval: 15,
+            repeats: true
+        ) { _ in
+            NotificationCenter.default.post(
+                name: .menuBarSnapshotReloadRequested,
+                object: nil
+            )
         }
+        RunLoop.main.add(cloudRefreshTimer, forMode: .common)
+        self.cloudRefreshTimer = cloudRefreshTimer
+
         NotificationCenter.default.addObserver(
             self,
-            selector: #selector(handleSnapshotDidReload(_:)),
+            selector: #selector(handleSnapshotReload(_:)),
             name: .menuBarSnapshotDidReload,
             object: nil
         )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(handleSnapshotReloadFailed(_:)),
-            name: .menuBarSnapshotReloadFailed,
-            object: nil
-        )
-        print("PayScopeMac StatusItem: configured initialLength=\(statusItem.length)")
-        DispatchQueue.main.async { [weak self] in
-            self?.printStatusItemDiagnostics(reason: "main-async")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.printStatusItemDiagnostics(reason: "after-0.25s")
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
-            self?.printStatusItemDiagnostics(reason: "after-2s")
-        }
-    }
 
-    private func loadCachedSnapshotForStatusItem(reason: String) {
-        print("PayScopeMac StatusItem: load cached snapshot reason=\(reason)")
-        Task {
-            let envelope = await LocalCloudSnapshotStore.shared.load()
-            await MainActor.run {
-                guard let envelope else {
-                    print("PayScopeMac StatusItem: no cached snapshot for native button")
-                    applyNativeStatusItem(icon: "clock.badge.checkmark", text: nil, reason: "cache-empty")
-                    return
-                }
-                print("PayScopeMac StatusItem: native cache loaded savedAt=\(envelope.savedAt) entries=\(envelope.snapshot.dayEntries.count)")
-                applySnapshotToNativeStatusItem(envelope.snapshot, reason: reason)
+        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown]
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.panel.orderOut(nil)
             }
         }
     }
 
-    private func applySnapshotToNativeStatusItem(_ snapshot: CloudSnapshot, reason: String) {
+    @objc
+    private func togglePanel(_ sender: NSStatusBarButton) {
+        if panel.isVisible {
+            panel.orderOut(nil)
+            return
+        }
+
+        positionPanel(relativeTo: sender)
+        panel.orderFrontRegardless()
+        NotificationCenter.default.post(
+            name: .menuBarSnapshotReloadRequested,
+            object: nil
+        )
+    }
+
+    private func positionPanel(relativeTo button: NSStatusBarButton) {
+        guard let window = button.window else { return }
+
+        let buttonRectInWindow = button.convert(button.bounds, to: nil)
+        let anchor = window.convertToScreen(buttonRectInWindow)
+        let visibleFrame = window.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        let margin: CGFloat = 8
+
+        let panelSize = panel.frame.size
+        let preferredX = anchor.midX - panelSize.width / 2
+        let minimumX = visibleFrame.minX + margin
+        let maximumX = visibleFrame.maxX - panelSize.width - margin
+        let x = min(max(preferredX, minimumX), maximumX)
+        let y = anchor.minY - panelSize.height - 6
+
+        panel.setFrameOrigin(NSPoint(x: x, y: y))
+    }
+
+    private func reloadCachedSnapshot() {
+        Task {
+            let envelope = await LocalCloudSnapshotStore.shared.load()
+            await MainActor.run {
+                latestSnapshot = envelope?.snapshot
+                updateStatusItem()
+            }
+        }
+    }
+
+    @objc
+    private func handleSnapshotReload(_ notification: Notification) {
+        if let snapshot = notification.object as? CloudSnapshot {
+            latestSnapshot = snapshot
+            updateStatusItem()
+        } else {
+            reloadCachedSnapshot()
+        }
+    }
+
+    private func updateStatusItem() {
         let now = Date()
-        if let active = snapshot.dayEntries.first(where: { entry in
-            guard entry.type == .work || entry.type == .manual else { return false }
-            guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start else { return false }
-            return now >= start && now < end
-        }) {
-            applyNativeStatusItem(
+
+        if let active = activeShift(at: now) {
+            applyStatusItem(
                 icon: active.type.icon,
-                text: countdownText(until: active.shiftEnd ?? now, referenceDate: now),
-                reason: "\(reason)-active"
+                text: countdownText(until: active.shiftEnd ?? now, referenceDate: now)
             )
             return
         }
 
-        applyNativeStatusItem(icon: "clock.badge.checkmark", text: nil, reason: "\(reason)-fallback")
-    }
-
-    private func applyNativeStatusItem(icon: String, text: String?, reason: String) {
-        guard let button = statusItem?.button else {
-            print("PayScopeMac StatusItem: cannot apply native item, missing button reason=\(reason)")
+        if let next = nextShift(after: now), let start = next.shiftStart {
+            applyStatusItem(
+                icon: next.type.icon,
+                text: nextShiftText(start, referenceDate: now)
+            )
             return
         }
+
+        applyStatusItem(icon: "clock.badge.checkmark", text: nil)
+    }
+
+    private func activeShift(at referenceDate: Date) -> CloudSnapshot.DayEntryPayload? {
+        latestSnapshot?.dayEntries
+            .filter { entry in
+                guard entry.type == .work || entry.type == .manual else { return false }
+                guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start else { return false }
+                return referenceDate >= start && referenceDate < end
+            }
+            .max { ($0.shiftStart ?? .distantPast) < ($1.shiftStart ?? .distantPast) }
+    }
+
+    private func nextShift(after referenceDate: Date) -> CloudSnapshot.DayEntryPayload? {
+        latestSnapshot?.dayEntries
+            .filter { entry in
+                guard entry.type == .work || entry.type == .manual else { return false }
+                guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start else { return false }
+                return start > referenceDate
+            }
+            .min { ($0.shiftStart ?? .distantFuture) < ($1.shiftStart ?? .distantFuture) }
+    }
+
+    private func applyStatusItem(icon: String, text: String?) {
+        guard let button = statusItem?.button else { return }
 
         let image = NSImage(systemSymbolName: icon, accessibilityDescription: "PayScope")
             ?? NSImage(systemSymbolName: "clock.badge.checkmark", accessibilityDescription: "PayScope")
         image?.isTemplate = true
+
         button.image = image
-        button.title = text.map { " \($0)" } ?? " PayScope"
-        button.font = .systemFont(ofSize: 11, weight: .semibold)
+        button.title = text.map { " \($0)" } ?? ""
+        button.font = .systemFont(ofSize: 10.5, weight: .medium)
         button.contentTintColor = nil
         button.sizeToFit()
 
-        let targetLength = min(max(ceil(button.intrinsicContentSize.width) + 8, 70), 150)
-        statusItem?.length = targetLength
-        print("PayScopeMac StatusItem: applied native icon=\(icon) imageNil=\(image == nil) text=\(text ?? "<none>") title=\(button.title) reason=\(reason) intrinsic=\(button.intrinsicContentSize) buttonFrame=\(button.frame) length=\(statusItem?.length ?? 0)")
-        printStatusItemDiagnostics(reason: "after-apply-\(reason)")
-    }
-
-    private func printStatusItemDiagnostics(reason: String) {
-        statusItemDiagnosticsTick += 1
-        if statusItemDiagnosticsTick > 12, reason == "timer" {
-            statusItemDiagnosticsTimer?.invalidate()
-            statusItemDiagnosticsTimer = nil
-            print("PayScopeMac Diagnostics: stopped periodic status item diagnostics")
-            return
-        }
-
-        guard let statusItem else {
-            print("PayScopeMac Diagnostics[\(reason)]: missing statusItem")
-            return
-        }
-        guard let button = statusItem.button else {
-            print("PayScopeMac Diagnostics[\(reason)]: missing button length=\(statusItem.length)")
-            return
-        }
-
-        let imageDescription: String
-        if let image = button.image {
-            imageDescription = "size=\(image.size) template=\(image.isTemplate)"
-        } else {
-            imageDescription = "<nil>"
-        }
-
-        let windowDescription: String
-        if let window = button.window {
-            windowDescription = "windowFrame=\(window.frame) visible=\(window.isVisible) alpha=\(window.alphaValue) screen=\(String(describing: window.screen?.frame))"
-        } else {
-            windowDescription = "window=<nil>"
-        }
-
-        print(
-            "PayScopeMac Diagnostics[\(reason)]: " +
-            "statusLength=\(statusItem.length) " +
-            "buttonFrame=\(button.frame) bounds=\(button.bounds) " +
-            "hidden=\(button.isHidden) alpha=\(button.alphaValue) " +
-            "title='\(button.title)' attributedTitleLength=\(button.attributedTitle.string.count) " +
-            "image=\(imageDescription) " +
-            "superview=\(String(describing: type(of: button.superview))) " +
-            "\(windowDescription) " +
-            "mouse=\(NSEvent.mouseLocation)"
-        )
+        let width = ceil(button.intrinsicContentSize.width) + 6
+        statusItem?.length = min(max(width, 28), 145)
     }
 
     private func countdownText(until end: Date, referenceDate: Date) -> String {
-        let remainingSeconds = max(0, Int(end.timeIntervalSince(referenceDate)))
-        let hours = remainingSeconds / 3_600
-        let minutes = (remainingSeconds % 3_600) / 60
-        let seconds = remainingSeconds % 60
+        let remaining = max(0, Int(end.timeIntervalSince(referenceDate)))
+        let hours = remaining / 3_600
+        let minutes = (remaining % 3_600) / 60
+        let seconds = remaining % 60
 
         if hours > 0 {
             return String(format: "%02d:%02d:%02d", hours, minutes, seconds)
@@ -227,66 +257,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return String(format: "%02d:%02d", minutes, seconds)
     }
 
-    @objc
-    private func handleSnapshotDidReload(_ notification: Notification) {
-        print("PayScopeMac StatusItem: received reload notification")
-        if let snapshot = notification.object as? CloudSnapshot {
-            applySnapshotToNativeStatusItem(snapshot, reason: "notification")
-        } else {
-            loadCachedSnapshotForStatusItem(reason: "notification-cache")
+    private func nextShiftText(_ start: Date, referenceDate: Date) -> String {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: referenceDate)
+        if let tomorrow = calendar.date(byAdding: .day, value: 1, to: today),
+           calendar.isDate(start, inSameDayAs: tomorrow) {
+            return "Morgen - \(Self.nextShiftTimeFormatter.string(from: start))"
         }
-    }
-
-    @objc
-    private func handleSnapshotReloadFailed(_ notification: Notification) {
-        print("PayScopeMac StatusItem: received reload failure \(String(describing: notification.object))")
-        applyNativeStatusItem(icon: "exclamationmark.icloud", text: nil, reason: "reload-failed")
-    }
-
-    @objc
-    private func handleStatusItemClick(_ sender: NSStatusBarButton) {
-        guard let event = NSApp.currentEvent else { return }
-
-        let isRightClick = event.type == .rightMouseUp || (event.type == .leftMouseUp && event.modifierFlags.contains(.control))
-        if isRightClick {
-            showContextMenu()
-        } else {
-            togglePopover(from: sender)
-        }
-    }
-
-    private func togglePopover(from button: NSStatusBarButton) {
-        if popover.isShown {
-            print("PayScopeMac Popover: close")
-            popover.performClose(nil)
-        } else {
-            print("PayScopeMac Popover: show from buttonFrame=\(button.frame)")
-            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            NSApp.activate(ignoringOtherApps: true)
-        }
-    }
-
-    private func showContextMenu() {
-        if popover.isShown {
-            popover.performClose(nil)
-        }
-        statusItem?.menu = contextMenu
-        statusItem?.button?.performClick(nil)
-    }
-
-    func menuDidClose(_ menu: NSMenu) {
-        statusItem?.menu = nil
-    }
-
-    @objc
-    private func reloadFromICloud() {
-        print("PayScopeMac StatusItem: reload menu clicked")
-        Task { await MenuBarActions.reloadFromICloud() }
-    }
-
-    @objc
-    private func quitApp() {
-        NSApp.terminate(nil)
+        return Self.nextShiftFormatter.string(from: start)
     }
 }
 
@@ -299,8 +277,4 @@ struct PayScope_for_MacApp: App {
             EmptyView()
         }
     }
-}
-
-#Preview("App Menu Preview") {
-    ContentView()
 }

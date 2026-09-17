@@ -594,6 +594,38 @@ struct CalculationService {
         self.calendar = calendar
     }
 
+    func calendarHoursSeconds(
+        for day: DayEntry,
+        computedSeconds: Int,
+        breakMode: CalendarHoursBreakMode
+    ) -> Int {
+        let computedSeconds = max(0, computedSeconds)
+
+        // Break display only changes the presence duration of actual work shifts.
+        // Credited days may carry a persisted auto-credit snapshot in
+        // `manualWorkedSeconds`; their authoritative value is the current
+        // credited computation instead.
+        guard breakMode == .withBreak, day.type == .work else {
+            return computedSeconds
+        }
+
+        if let manual = day.manualWorkedSeconds {
+            return max(0, manual)
+        }
+
+        if let start = day.shiftStart, let end = day.shiftEnd, end > start {
+            return max(0, Int(end.timeIntervalSince(start)))
+        }
+
+        if !day.segments.isEmpty {
+            return day.segments.reduce(0) { total, segment in
+                total + max(0, Int(segment.end.timeIntervalSince(segment.start)))
+            }
+        }
+
+        return computedSeconds
+    }
+
     func workedSeconds(for day: DayEntry, calculateBreaks: Bool = true) -> Result<Int, WorkedSecondsError> {
         workedSeconds(for: CalculationInputSnapshot(day), calculateBreaks: calculateBreaks)
     }

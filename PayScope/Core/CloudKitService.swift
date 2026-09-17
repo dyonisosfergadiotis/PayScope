@@ -1152,6 +1152,7 @@ final class CloudKitService: ObservableObject {
 
     func saveSettings(_ settings: Settings) async throws {
         let saveDate = Date()
+        NotificationCenter.default.post(name: .settingsDidChange, object: settings)
 
         do {
             let fullRecord = await buildSettingsRecord(from: settings, saveDate: saveDate, profile: .full)

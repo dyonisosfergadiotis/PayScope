@@ -124,7 +124,7 @@ struct PayScope_AW_Complications: Widget {
             PayScopeWatchWidgetEntryView(entry: entry)
                 .containerBackground(.fill.tertiary, for: .widget)
         }
-        .configurationDisplayName("PayScope Komplikation")
+        .configurationDisplayName("Schichtinformationen")
         .description("Zeigt Schichtstatus, Restzeit oder Startzeit direkt auf dem Zifferblatt.")
         .supportedFamilies([.accessoryCircular, .accessoryInline, .accessoryCorner])
     }
@@ -151,7 +151,6 @@ private struct PayScopeWatchWidgetEntryView: View {
                 rectangularView
             }
         }
-        .widgetAccentable()
     }
 
     private var rectangularView: some View {
@@ -160,7 +159,7 @@ private struct PayScopeWatchWidgetEntryView: View {
                 if let day = currentDay(at: timeline.date) {
                     rectangularShiftView(day: day, now: timeline.date)
                 } else {
-                    emptyRectangularView
+                    emptyRectangularView(now: timeline.date)
                 }
             }
         }
@@ -190,11 +189,37 @@ private struct PayScopeWatchWidgetEntryView: View {
                     .minimumScaleFactor(0.58)
             }
 
-            Text(statusText(for: day, now: now))
-                .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.68)
+            HStack(spacing: 6) {
+                if day.isActive(at: now), let end = day.shiftEnd {
+                    Image(systemName: day.iconName)
+                        .font(.system(size: 9, weight: .black))
+                        .foregroundStyle(currentAccent)
+
+                    Text(end, style: .timer)
+                        .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.primary)
+
+                    Spacer(minLength: 2)
+
+                    GeometryReader { geometry in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(currentAccent.opacity(0.20))
+                            Capsule()
+                                .fill(currentAccent)
+                                .frame(width: geometry.size.width * day.progress(at: now))
+                        }
+                    }
+                    .frame(width: 42, height: 4)
+                    .accessibilityLabel("Schichtfortschritt")
+                    .accessibilityValue(Text(day.progress(at: now), format: .percent.precision(.fractionLength(0))))
+                } else {
+                    Text(Self.longDateFormatter.string(from: day.date))
+                        .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.68)
 
             HStack(alignment: .center, spacing: 5) {
                 bottomMetric(label: "Start", value: startTimeText(for: day), alignment: .leading, frameAlignment: .leading)
@@ -238,54 +263,111 @@ private struct PayScopeWatchWidgetEntryView: View {
     }
 
     private var circularView: some View {
-        ZStack {
-            AccessoryWidgetBackground()
+        TimelineView(.periodic(from: entry.date, by: 1)) { timeline in
+            ZStack {
+                AccessoryWidgetBackground()
 
-            if let day = entry.focusDay {
-                Gauge(value: day.progress(at: entry.date)) {
-                    Image(systemName: day.iconName)
+                if let day = currentDay(at: timeline.date) {
+                    Gauge(value: day.isActive(at: timeline.date) ? day.progress(at: timeline.date) : 0) {
+                        EmptyView()
+                    } currentValueLabel: {
+                        if day.isActive(at: timeline.date), let end = day.shiftEnd {
+                            HStack(spacing: 2) {
+                                Image(systemName: day.iconName)
+                                    .font(.system(size: 8, weight: .black))
+                                    .foregroundStyle(day.categoryColor)
+                                    .fixedSize()
+                                    .layoutPriority(1)
+                                Text(end, style: .timer)
+                                    .font(.system(size: 10, weight: .black, design: .rounded).monospacedDigit())
+                                    .minimumScaleFactor(0.35)
+                                    .lineLimit(1)
+                                    .foregroundStyle(.primary)
+                            }
+                        } else {
+                            VStack(spacing: -1) {
+                                Text(Self.shortDateFormatter.string(from: day.date))
+                                    .font(.system(size: 8, weight: .bold, design: .rounded))
+                                Text(startTimeText(for: day))
+                                    .font(.system(size: 12, weight: .black, design: .rounded).monospacedDigit())
+                                Text(Self.compactDurationString(seconds: day.displayedSeconds))
+                                    .font(.system(size: 7, weight: .bold, design: .rounded).monospacedDigit())
+                            }
+                        }
+                    }
+                    .gaugeStyle(.accessoryCircular)
+                    .tint(day.categoryColor)
+                } else {
+                    VStack(spacing: 0) {
+                        Text(timeline.date, format: .dateTime.day().month(.twoDigits))
+                            .font(.system(size: 9, weight: .bold, design: .rounded))
+                        Text(timeline.date, style: .time)
+                            .font(.system(size: 13, weight: .black, design: .rounded).monospacedDigit())
+                        Text("keine Schicht")
+                            .font(.system(size: 6, weight: .bold, design: .rounded))
+                    }
                 }
-                .gaugeStyle(.accessoryCircular)
-                .tint(accent(at: entry.date))
-            } else {
-                Image(systemName: "calendar.badge.clock")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(accent(at: entry.date))
             }
         }
     }
 
     private var cornerView: some View {
-        Gauge(value: entry.focusDay?.progress(at: entry.date) ?? 0) {
-            Image(systemName: entry.focusDay?.iconName ?? "calendar.badge.clock")
-        } currentValueLabel: {
-            Text(cornerValueText)
-                .font(.system(size: 11, weight: .black, design: .rounded).monospacedDigit())
-                .minimumScaleFactor(0.58)
+        TimelineView(.periodic(from: entry.date, by: 1)) { timeline in
+            let day = currentDay(at: timeline.date)
+
+            Gauge(value: day?.isActive(at: timeline.date) == true ? day?.progress(at: timeline.date) ?? 0 : 0) {
+                if let day, day.isActive(at: timeline.date) {
+                    EmptyView()
+                } else if let day {
+                    Text("\(Self.shortDateFormatter.string(from: day.date)) · \(Self.compactDurationString(seconds: day.displayedSeconds))")
+                } else {
+                    Text(timeline.date, format: .dateTime.day().month(.abbreviated))
+                }
+            } currentValueLabel: {
+                if let day, day.isActive(at: timeline.date), let end = day.shiftEnd {
+                    HStack(spacing: 2) {
+                        Image(systemName: day.iconName)
+                            .font(.system(size: 7, weight: .black))
+                            .foregroundStyle(day.categoryColor)
+                            .fixedSize()
+                            .layoutPriority(1)
+                        Text(end, style: .timer)
+                            .font(.system(size: 9, weight: .black, design: .rounded).monospacedDigit())
+                            .minimumScaleFactor(0.35)
+                            .lineLimit(1)
+                            .foregroundStyle(.primary)
+                    }
+                } else if let day {
+                    Text(startTimeText(for: day))
+                        .font(.system(size: 11, weight: .black, design: .rounded).monospacedDigit())
+                } else {
+                    Text(timeline.date, style: .time)
+                        .font(.system(size: 10, weight: .black, design: .rounded).monospacedDigit())
+                }
+            }
+            .gaugeStyle(.accessoryCircular)
+            .tint(day?.categoryColor ?? accent(at: timeline.date))
         }
-        .gaugeStyle(.accessoryCircular)
-        .tint(accent(at: entry.date))
     }
 
     private var inlineView: some View {
-        if let day = entry.focusDay {
-            Text("\(day.dayTypeLabel) \(timeRangeText(for: day))")
-        } else {
-            Text("PayScope keine Schicht")
+        TimelineView(.periodic(from: entry.date, by: 1)) { timeline in
+            if let day = currentDay(at: timeline.date), day.isActive(at: timeline.date), let end = day.shiftEnd {
+                HStack(spacing: 4) {
+                    Image(systemName: day.iconName)
+                        .foregroundStyle(day.categoryColor)
+                    Text(end, style: .timer)
+                        .foregroundStyle(.primary)
+                }
+            } else if let day = currentDay(at: timeline.date) {
+                Text("\(Self.shortDateFormatter.string(from: day.date)) · \(startTimeText(for: day)) · \(Self.compactDurationString(seconds: day.displayedSeconds))")
+            } else {
+                Text("\(timeline.date, format: .dateTime.day().month(.twoDigits)) · \(timeline.date, style: .time) · keine Schicht")
+            }
         }
     }
 
-    private var cornerValueText: String {
-        guard let day = entry.focusDay else { return "--" }
-        if day.isActive(at: entry.date), let end = day.shiftEnd {
-            let remaining = max(0, Int(end.timeIntervalSince(entry.date)))
-            return Self.compactHoursString(seconds: remaining)
-        }
-        guard let start = day.shiftStart else { return day.dayTypeLabel }
-        return Self.timeFormatter.string(from: start)
-    }
-
-    private var emptyRectangularView: some View {
+    private func emptyRectangularView(now: Date) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "calendar.badge.clock")
                 .font(.system(size: 14, weight: .black))
@@ -296,29 +378,20 @@ private struct PayScopeWatchWidgetEntryView: View {
                     .font(.system(size: 13, weight: .black, design: .rounded))
                     .lineLimit(1)
 
-                Text(entry.isPlaceholder ? "PayScope" : "Öffne die App zum Laden")
+                Text(now, format: .dateTime.weekday(.abbreviated).day().month(.abbreviated))
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+
+                Text(now, style: .time)
+                    .font(.system(size: 11, weight: .black, design: .rounded).monospacedDigit())
             }
         }
     }
 
     private func title(for day: WatchWidgetDay, now: Date) -> String {
         day.isActive(at: now) ? "\(day.dayTypeLabel) läuft" : day.dayTypeLabel
-    }
-
-    private func statusText(for day: WatchWidgetDay, now: Date) -> String {
-        if day.isActive(at: now), let end = day.shiftEnd {
-            return "noch \(Self.countdownString(seconds: max(0, Int(end.timeIntervalSince(now)))))"
-        }
-
-        if day.isUpcoming(at: now), let start = day.shiftStart {
-            return "in \(Self.countdownString(seconds: max(0, Int(start.timeIntervalSince(now)))))"
-        }
-
-        return "Heute"
     }
 
     private func startTimeText(for day: WatchWidgetDay) -> String {
@@ -329,10 +402,6 @@ private struct PayScopeWatchWidgetEntryView: View {
     private func endTimeText(for day: WatchWidgetDay) -> String {
         guard let end = day.shiftEnd else { return "-" }
         return Self.timeFormatter.string(from: end)
-    }
-
-    private func timeRangeText(for day: WatchWidgetDay) -> String {
-        "\(startTimeText(for: day))-\(endTimeText(for: day))"
     }
 
     private func durationText(for day: WatchWidgetDay) -> String {
@@ -349,31 +418,29 @@ private struct PayScopeWatchWidgetEntryView: View {
         return String(format: "%d:%02d h", clamped / 3600, (clamped % 3600) / 60)
     }
 
-    private static func compactHoursString(seconds: Int) -> String {
+    private static func compactDurationString(seconds: Int) -> String {
         let clamped = max(0, seconds)
-        let hours = clamped / 3600
-        let minutes = (clamped % 3600) / 60
-        if hours > 0 {
-            return "\(hours)h"
-        }
-        return "\(minutes)m"
-    }
-
-    private static func countdownString(seconds: Int) -> String {
-        let clamped = max(0, seconds)
-        let hours = clamped / 3600
-        let minutes = (clamped % 3600) / 60
-        let seconds = clamped % 60
-        if hours > 0 {
-            return String(format: "%d:%02d:%02d h", hours, minutes, seconds)
-        }
-        return String(format: "%d:%02d min", minutes, seconds)
+        return String(format: "%d:%02dh", clamped / 3600, (clamped % 3600) / 60)
     }
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "de_DE")
         formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    private static let shortDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.dateFormat = "dd.MM."
+        return formatter
+    }()
+
+    private static let longDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.dateFormat = "EEE, dd.MM."
         return formatter
     }()
 

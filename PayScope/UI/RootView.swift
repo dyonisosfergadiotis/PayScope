@@ -90,6 +90,10 @@ struct RootView: View {
                 }
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .dayEntriesDidChange)) { _ in
+            scheduleWatchSnapshotSync()
+            reloadAppWidgets()
+        }
         .onReceive(
             NotificationCenter.default.publisher(for: .dayEntriesDidChange)
                 .debounce(for: .seconds(1), scheduler: RunLoop.main)
@@ -97,15 +101,25 @@ struct RootView: View {
             guard scenePhase == .active else { return }
             Task { await loadData() }
             scheduleLiveActivitySync()
+        }
+        .onReceive(
+            NotificationCenter.default.publisher(for: .settingsDidChange)
+                .receive(on: RunLoop.main)
+        ) { _ in
             scheduleWatchSnapshotSync()
             reloadAppWidgets()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .watchSnapshotRefreshRequested)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .watchSnapshotRefreshRequested)) { notification in
             Task {
-                await refreshSettingsFromCloud(pushLocalIfMissing: false)
-                await loadData()
+                let request = notification.object as? WatchSnapshotRefreshRequest
+                await refreshSettingsFromCloud(
+                    pushLocalIfMissing: false,
+                    preferRemote: request?.userInitiated == true
+                )
+                await loadDataAfterCurrentLoad()
                 syncWatchSnapshotIfPossible()
                 reloadAppWidgets()
+                request?.finish()
             }
         }
         .onChange(of: settingsList.first?.effectiveShowLiveActivity ?? true) { _, _ in
@@ -295,6 +309,14 @@ struct RootView: View {
     }
 
     @MainActor
+    private func loadDataAfterCurrentLoad() async {
+        while isLoadingData {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        await loadData()
+    }
+
+    @MainActor
     private func loadData() async {
         guard !isLoadingData else { return }
         isLoadingData = true
@@ -344,7 +366,10 @@ struct RootView: View {
     }
 
     @MainActor
-    private func refreshSettingsFromCloud(pushLocalIfMissing: Bool) async {
+    private func refreshSettingsFromCloud(
+        pushLocalIfMissing: Bool,
+        preferRemote: Bool = false
+    ) async {
         defer { scheduleWatchSnapshotSync() }
         guard let local = settingsList.first else { return }
 
@@ -364,7 +389,7 @@ struct RootView: View {
                     local.weeklyTargetSeconds == nil
 
                 // If local state is still a blank default, prefer remote regardless of timestamps.
-                if remote.updatedAt > local.updatedAt || localLooksUnconfigured {
+                if preferRemote || remote.updatedAt > local.updatedAt || localLooksUnconfigured {
                     local.applyValues(from: remote)
                     if keepCompletedOnboarding || remote.hasCompletedOnboarding {
                         local.hasCompletedOnboarding = true
@@ -1333,12 +1358,36 @@ private enum WatchSnapshotBridgeKeys {
     static let payloadData = "payscope.watch.snapshot.data.v1"
     static let generatedAt = "payscope.watch.snapshot.generatedAt.v1"
     static let requestSnapshot = "requestSnapshot"
+    static let userInitiated = "userInitiated"
     static let reloadComplications = "reloadComplications"
     static let reloadIOSWidgets = "reloadIOSWidgets"
 }
 
 private extension Notification.Name {
     static let watchSnapshotRefreshRequested = Notification.Name("PayScope.watchSnapshotRefreshRequested")
+}
+
+private final class WatchSnapshotRefreshRequest {
+    let userInitiated: Bool
+    private let completion: () -> Void
+    private var hasFinished = false
+    private let lock = NSLock()
+
+    init(userInitiated: Bool, completion: @escaping () -> Void = {}) {
+        self.userInitiated = userInitiated
+        self.completion = completion
+    }
+
+    func finish() {
+        lock.lock()
+        guard !hasFinished else {
+            lock.unlock()
+            return
+        }
+        hasFinished = true
+        lock.unlock()
+        completion()
+    }
 }
 
 private struct WatchSnapshotDayPayload: Codable {
@@ -1407,17 +1456,12 @@ private final class WatchSnapshotBridge: NSObject, ObservableObject {
             #endif
         }
 
-        notifyWatchComplicationsReload(
-            from: session,
-            generatedAt: snapshot.generatedAt
-        )
+        notifyWatchComplicationsReload(from: session, context: context)
     }
 
-    private func notifyWatchComplicationsReload(from session: WCSession, generatedAt: Date) {
-        let payload: [String: Any] = [
-            WatchSnapshotBridgeKeys.reloadComplications: true,
-            WatchSnapshotBridgeKeys.generatedAt: generatedAt.timeIntervalSince1970
-        ]
+    private func notifyWatchComplicationsReload(from session: WCSession, context: [String: Any]) {
+        var payload = context
+        payload[WatchSnapshotBridgeKeys.reloadComplications] = true
 
         if session.isReachable {
             session.sendMessage(payload, replyHandler: nil, errorHandler: nil)
@@ -1511,10 +1555,12 @@ extension WatchSnapshotBridge: WCSessionDelegate {
             return
         }
 
-        requestFreshSnapshotFromRootView()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+        let request = WatchSnapshotRefreshRequest(
+            userInitiated: (message[WatchSnapshotBridgeKeys.userInitiated] as? Bool) == true
+        ) { [weak self] in
             replyHandler(self?.currentContextForReply(from: session) ?? [:])
         }
+        requestFreshSnapshotFromRootView(request)
     }
 
     func session(_: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
@@ -1525,20 +1571,15 @@ extension WatchSnapshotBridge: WCSessionDelegate {
         }
 
         guard (userInfo[WatchSnapshotBridgeKeys.requestSnapshot] as? Bool) == true else { return }
-        requestFreshSnapshotFromRootView()
-        guard let context = currentContextForReply(from: WCSession.default) else { return }
-        do {
-            try WCSession.default.updateApplicationContext(context)
-        } catch {
-            #if DEBUG
-            print("Failed to refresh watch snapshot context from userInfo request: \(error)")
-            #endif
-        }
+        let request = WatchSnapshotRefreshRequest(
+            userInitiated: (userInfo[WatchSnapshotBridgeKeys.userInitiated] as? Bool) == true
+        )
+        requestFreshSnapshotFromRootView(request)
     }
 
-    private func requestFreshSnapshotFromRootView() {
+    private func requestFreshSnapshotFromRootView(_ request: WatchSnapshotRefreshRequest) {
         DispatchQueue.main.async {
-            NotificationCenter.default.post(name: .watchSnapshotRefreshRequested, object: nil)
+            NotificationCenter.default.post(name: .watchSnapshotRefreshRequested, object: request)
         }
     }
 }

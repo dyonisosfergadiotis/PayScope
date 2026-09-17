@@ -45,7 +45,7 @@ struct ContentView: View {
             now = value
         }
         .task {
-            viewModel.requestSnapshot()
+            viewModel.refreshAutomatically()
         }
     }
 }
@@ -300,22 +300,22 @@ private struct WatchCalendarShiftCard: View {
                             .minimumScaleFactor(0.54)
                     }
 
-                    HStack(alignment: .top, spacing: 7) {
+                    HStack(alignment: .top, spacing: 3) {
                         Text(startTimeText)
-                            .font(.system(size: 13, weight: .heavy, design: .rounded).monospacedDigit())
+                            .font(.system(size: 12, weight: .heavy, design: .rounded).monospacedDigit())
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(width: 41, alignment: .leading)
                             .padding(.top, 4)
-
-                        Spacer(minLength: 2)
 
                         VStack(spacing: 3) {
                             Text(durationMetric)
-                                .font(.system(size: 11, weight: .black, design: .rounded).monospacedDigit())
+                                .font(.system(size: 10, weight: .black, design: .rounded).monospacedDigit())
                                 .foregroundStyle(accent)
                                 .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 8)
+                                .minimumScaleFactor(0.75)
+                                .padding(.horizontal, 6)
                                 .padding(.vertical, 4)
                                 .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                                 .overlay {
@@ -332,18 +332,19 @@ private struct WatchCalendarShiftCard: View {
                                     .font(.system(size: 9, weight: .bold, design: .rounded).monospacedDigit())
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                    .minimumScaleFactor(0.72)
                             }
                             .accessibilityLabel("Pause \(breakMetric)")
                         }
+                        .frame(maxWidth: .infinity)
                         .layoutPriority(1)
 
-                        Spacer(minLength: 2)
-
                         Text(endTimeText)
-                            .font(.system(size: 13, weight: .heavy, design: .rounded).monospacedDigit())
+                            .font(.system(size: 12, weight: .heavy, design: .rounded).monospacedDigit())
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(width: 41, alignment: .trailing)
                             .padding(.top, 4)
                     }
 
