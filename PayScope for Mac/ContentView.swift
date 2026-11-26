@@ -18,11 +18,11 @@ struct ContentView: View {
         return formatter
     }()
 
-    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("dynamicLakeSharingEnabled") private var dynamicLakeSharingEnabled = false
     @State private var settings: Settings?
     @State private var isRefreshing = false
     @State private var showsRefreshActivity = false
-    @State private var hasInitialized = false
+    @State private var refreshPending = false
     @State private var lastRefreshDate: Date?
     @State private var refreshHint: String?
     @State private var lastAppliedSnapshot: CloudSnapshot?
@@ -33,9 +33,14 @@ struct ContentView: View {
 
     private let windowWidth: CGFloat = 328
     private let onPreferredHeightChange: (CGFloat) -> Void
+    private let onHideMenuBarItem: () -> Void
 
-    init(onPreferredHeightChange: @escaping (CGFloat) -> Void = { _ in }) {
+    init(
+        onPreferredHeightChange: @escaping (CGFloat) -> Void = { _ in },
+        onHideMenuBarItem: @escaping () -> Void = {}
+    ) {
         self.onPreferredHeightChange = onPreferredHeightChange
+        self.onHideMenuBarItem = onHideMenuBarItem
     }
 
     private var accentColor: Color {
@@ -87,16 +92,7 @@ struct ContentView: View {
             Task {
                 bootstrapIfNeeded()
                 await loadSnapshotFromLocalCache()
-
-                guard !hasInitialized else { return }
-                hasInitialized = true
-
-                _ = await refreshFromICloud(triggeredByUser: false)
             }
-        }
-        .onChange(of: scenePhase) { _, newValue in
-            guard newValue == .active else { return }
-            Task { _ = await refreshFromICloud(triggeredByUser: false) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .menuBarSnapshotDidReload)) { notification in
             Task {
@@ -108,7 +104,6 @@ struct ContentView: View {
                 } else {
                     await loadSnapshotFromLocalCache()
                 }
-                refreshHint = "iCloud-Daten neu geladen"
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .menuBarSnapshotReloadRequested)) { _ in
@@ -168,7 +163,6 @@ struct ContentView: View {
                     shiftDetails(
                         shift,
                         now: now,
-                        themeAccent: accentColor,
                         categoryAccent: categoryAccent
                     )
                 case .specialDay(let entry):
@@ -233,7 +227,7 @@ struct ContentView: View {
         HStack(spacing: 8) {
             Image(systemName: "calendar")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(categoryAccent)
                 .frame(width: 18)
 
             Text("Ganztägig")
@@ -244,7 +238,7 @@ struct ContentView: View {
 
             Text(specialDayDurationString(for: entry))
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary)
                 .monospacedDigit()
         }
         .padding(.vertical, 12)
@@ -261,20 +255,23 @@ struct ContentView: View {
                     .fontWeight(.semibold)
 
                 Text("·")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(categoryAccent.opacity(0.78))
 
                 Text(Self.nextShiftDateFormatter.string(from: shift.start))
             }
+            .foregroundStyle(categoryAccent.opacity(0.78))
             .frame(maxWidth: .infinity, alignment: .center)
 
             HStack(spacing: 9) {
                 Text(Formatters.time.string(from: shift.start))
+                    .foregroundStyle(.primary)
 
                 Image(systemName: "arrow.right")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(categoryAccent)
 
                 Text(Formatters.time.string(from: shift.end))
+                    .foregroundStyle(.primary)
             }
             .font(.callout.weight(.semibold))
             .monospacedDigit()
@@ -284,16 +281,15 @@ struct ContentView: View {
                 Label(duration, systemImage: "clock.fill")
 
                 Text("·")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(categoryAccent.opacity(0.78))
 
                 Label(pause, systemImage: "cup.and.saucer.fill")
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(categoryAccent.opacity(0.78))
             .monospacedDigit()
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .font(.caption)
-        .foregroundStyle(categoryAccent.opacity(0.78))
         .padding(.vertical, 10)
         .accessibilityElement(children: .combine)
     }
@@ -301,14 +297,13 @@ struct ContentView: View {
     private func shiftDetails(
         _ shift: FocusedShift,
         now: Date,
-        themeAccent: Color,
         categoryAccent: Color
     ) -> some View {
         VStack(spacing: 0) {
             timeRangeRow(shift, categoryAccent: categoryAccent)
 
             if shift.isActive {
-                shiftProgressBar(shift, now: now, accent: themeAccent)
+                shiftProgressBar(shift, now: now)
                     .padding(.bottom, 10)
             } else {
                 Divider()
@@ -318,8 +313,6 @@ struct ContentView: View {
                     icon: "hourglass.tophalf.filled",
                     title: "Beginnt in",
                     value: countdownString(seconds: Int(shift.start.timeIntervalSince(now))),
-                    highlighted: true,
-                    themeAccent: themeAccent,
                     categoryAccent: categoryAccent
                 )
             }
@@ -327,7 +320,7 @@ struct ContentView: View {
             Divider()
                 .padding(.horizontal, 2)
 
-            shiftMetrics(shift, now: now)
+            shiftMetrics(shift, now: now, categoryAccent: categoryAccent)
         }
     }
 
@@ -348,7 +341,7 @@ struct ContentView: View {
 
                 Image(systemName: "arrow.right")
                     .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(categoryAccent)
             }
             .frame(maxWidth: .infinity)
 
@@ -362,7 +355,7 @@ struct ContentView: View {
         .padding(.vertical, 9)
     }
 
-    private func shiftProgressBar(_ shift: FocusedShift, now: Date, accent: Color) -> some View {
+    private func shiftProgressBar(_ shift: FocusedShift, now: Date) -> some View {
         let duration = shift.end.timeIntervalSince(shift.start)
         let progress = duration > 0
             ? min(max(now.timeIntervalSince(shift.start) / duration, 0), 1)
@@ -374,7 +367,7 @@ struct ContentView: View {
                 Capsule()
                     .fill(Color.primary.opacity(0.1))
                 Capsule()
-                    .fill(accent)
+                    .fill(Color.primary.opacity(0.58))
                     .frame(width: geometry.size.width * progress)
                     .animation(.linear(duration: 1), value: progress)
             }
@@ -385,12 +378,13 @@ struct ContentView: View {
         .accessibilityValue("Noch \(remaining)")
     }
 
-    private func shiftMetrics(_ shift: FocusedShift, now: Date) -> some View {
+    private func shiftMetrics(_ shift: FocusedShift, now: Date, categoryAccent: Color) -> some View {
         HStack(spacing: 0) {
             metric(
                 icon: "cup.and.saucer.fill",
                 value: compactDurationString(seconds: breakSeconds(for: shift.entry)),
-                label: "Pause"
+                label: "Pause",
+                categoryAccent: categoryAccent
             )
 
             metricDivider
@@ -398,7 +392,8 @@ struct ContentView: View {
             metric(
                 icon: "eurosign.circle.fill",
                 value: Formatters.currencyString(cents: accruedPayCents(for: shift, at: now)),
-                label: "Verdient"
+                label: "Verdient",
+                categoryAccent: categoryAccent
             )
 
             metricDivider
@@ -406,17 +401,18 @@ struct ContentView: View {
             metric(
                 icon: "calendar.badge.clock",
                 value: weekHoursValue(asOf: now),
-                label: "Wochenstunden"
+                label: "Wochenstunden",
+                categoryAccent: categoryAccent
             )
         }
         .padding(.vertical, 10)
     }
 
-    private func metric(icon: String, value: String, label: String) -> some View {
+    private func metric(icon: String, value: String, label: String, categoryAccent: Color) -> some View {
         VStack(spacing: 3) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(categoryAccent)
                 .frame(height: 15)
 
             Text(value)
@@ -458,14 +454,12 @@ struct ContentView: View {
         icon: String,
         title: String,
         value: String,
-        highlighted: Bool = false,
-        themeAccent: Color = .accentColor,
         categoryAccent: Color = .secondary
     ) -> some View {
         HStack(spacing: 8) {
             Image(systemName: icon)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(categoryAccent)
                 .frame(width: 18)
 
             Text(title)
@@ -477,7 +471,7 @@ struct ContentView: View {
             Text(value)
                 .font(.callout)
                 .fontWeight(.semibold)
-                .foregroundStyle(highlighted ? themeAccent : Color.primary)
+                .foregroundStyle(.primary)
                 .monospacedDigit()
         }
         .padding(.vertical, 8)
@@ -509,11 +503,11 @@ struct ContentView: View {
                             .controlSize(.small)
                     } else {
                         Image(systemName: "arrow.clockwise")
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(accentColor)
                     }
 
                     Text(lastRefreshDate.map { Formatters.time.string(from: $0) } ?? "--:--")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(accentColor)
                         .monospacedDigit()
                 }
                 .font(.caption)
@@ -525,6 +519,29 @@ struct ContentView: View {
 
             Spacer()
 
+            Menu {
+                Toggle("Schichten für DynamicLake freigeben", isOn: Binding(
+                    get: { dynamicLakeSharingEnabled },
+                    set: { value in
+                        DynamicLakeExportService.shared.setEnabled(value)
+                        dynamicLakeSharingEnabled = value
+                    }
+                ))
+                Text("Teilt nur Schichtzeiten lokal auf diesem Mac.")
+                Divider()
+                Button(action: onHideMenuBarItem) {
+                    Label("Menüleisten-Symbol ausblenden", systemImage: "eye")
+                }
+                .disabled(!dynamicLakeSharingEnabled)
+                Text("Beim erneuten Öffnen von PayScope wieder sichtbar.")
+            } label: {
+                Image(systemName: "puzzlepiece.extension")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("DynamicLake-Freigabe")
+            .accessibilityLabel("DynamicLake-Freigabe")
+
             Button {
                 NSApp.terminate(nil)
             } label: {
@@ -532,7 +549,7 @@ struct ContentView: View {
                     .font(.system(size: 13, weight: .semibold))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(accentColor)
             .help("PayScope beenden")
             .accessibilityLabel("PayScope beenden")
         }
@@ -540,7 +557,7 @@ struct ContentView: View {
 
     private func focusedContent(at referenceDate: Date) -> FocusedContent? {
         let shifts = cloudEntries.compactMap { entry -> (entry: DayEntry, start: Date, end: Date)? in
-            guard entry.type == .work || entry.type == .manual else { return nil }
+            guard entry.type == .work else { return nil }
             guard let interval = shiftInterval(for: entry), interval.end > interval.start else { return nil }
             return (entry, interval.start, interval.end)
         }
@@ -552,7 +569,7 @@ struct ContentView: View {
         }
 
         if let specialDay = cloudEntries.first(where: {
-            ($0.type == .manual || $0.type == .vacation || $0.type == .holiday || $0.type == .sick)
+            ($0.type == .vacation || $0.type == .holiday || $0.type == .sick)
                 && $0.date.isSameLocalDay(as: referenceDate)
         }) {
             return .specialDay(specialDay)
@@ -583,7 +600,7 @@ struct ContentView: View {
     private func nextTimedShift(after referenceDate: Date) -> FocusedShift? {
         cloudEntries
             .compactMap { entry -> FocusedShift? in
-                guard entry.type == .work || entry.type == .manual else { return nil }
+                guard entry.type == .work else { return nil }
                 guard let interval = shiftInterval(for: entry), interval.end > interval.start else { return nil }
                 guard interval.start > referenceDate else { return nil }
                 return FocusedShift(entry: entry, start: interval.start, end: interval.end, isActive: false)
@@ -758,7 +775,7 @@ struct ContentView: View {
         let clamped = max(0, seconds)
         let hours = clamped / 3_600
         let minutes = (clamped % 3_600) / 60
-        return "\(hours) h \(String(format: "%02d", minutes)) min"
+        return String(format: "%d:%02d h", hours, minutes)
     }
 
     private func countdownString(seconds: Int) -> String {
@@ -795,13 +812,31 @@ struct ContentView: View {
 
     @MainActor
     private func refreshFromICloud(triggeredByUser: Bool) async -> Bool {
-        guard !isRefreshing else { return false }
+        guard !isRefreshing else {
+            // A push during an in-flight fetch may describe a newer change.
+            refreshPending = true
+            return false
+        }
 
         isRefreshing = true
         showsRefreshActivity = triggeredByUser
         defer {
             isRefreshing = false
             showsRefreshActivity = false
+            if refreshPending {
+                refreshPending = false
+                Task { _ = await refreshFromICloud(triggeredByUser: false) }
+            }
+        }
+
+        var subscriptionError: Error?
+        if triggeredByUser {
+            NSApplication.shared.registerForRemoteNotifications()
+            do {
+                try await CloudKitReadService.shared.ensurePushSubscriptions()
+            } catch {
+                subscriptionError = error
+            }
         }
 
         do {
@@ -821,6 +856,9 @@ struct ContentView: View {
                 name: .menuBarSnapshotDidReload,
                 object: snapshot
             )
+            if let subscriptionError {
+                refreshHint = "Push-Sync nicht verfügbar: \(subscriptionError.localizedDescription)"
+            }
             return true
         } catch let error as CloudKitReadServiceError {
             refreshHint = "Error: \(error.localizedDescription)"

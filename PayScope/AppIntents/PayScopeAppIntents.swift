@@ -1,7 +1,32 @@
 import AppIntents
+import ActivityKit
 import Foundation
 import SwiftData
 import WidgetKit
+
+struct ToggleNextShiftDetailsIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource { "Details der nächsten Schicht umschalten" }
+    static var description: IntentDescription {
+        IntentDescription("Öffnet oder schließt die Details der nächsten Schicht in der Live Activity.")
+    }
+    static var openAppWhenRun: Bool { false }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        for activity in Activity<PayScope_WidgetsAttributes>.activities {
+            var state = activity.content.state
+            state.isNextShiftExpanded = state.isNextShiftExpanded != true
+            await activity.update(
+                ActivityContent(
+                    state: state,
+                    staleDate: activity.content.staleDate,
+                    relevanceScore: activity.content.relevanceScore
+                )
+            )
+        }
+        return .result()
+    }
+}
 
 struct StartShiftIntent: AppIntent {
     nonisolated static var title: LocalizedStringResource { "Schicht starten" }
@@ -453,10 +478,6 @@ enum PayScopeIntentActionService {
         WidgetCenter.shared.reloadAllTimelines()
 
         guard let settings else { return }
-        let didCompleteOnboarding = settings.hasCompletedOnboarding ||
-            UserDefaults.standard.bool(forKey: "payscope.onboarding.completed.sticky")
-        guard didCompleteOnboarding else { return }
-
         let dayStart = now.startOfDayLocal()
         let interval = DateInterval(start: dayStart.addingDays(-2), end: dayStart.addingDays(35))
         let entries = localDayStore.loadAll(in: interval).filter(\.isRealTrackedDay)

@@ -50,9 +50,6 @@ struct CalendarTabView: View {
 
     private struct CalendarDerivedOptions: Sendable {
         let displayedMonth: Date
-        let showsWeekNumbers: Bool
-        let showsWeekHours: Bool
-        let showsWeekPay: Bool
         let holidayCountryCode: String?
         let holidaySubdivisionCode: String?
     }
@@ -62,7 +59,6 @@ struct CalendarTabView: View {
         var displayedMonthSummary: TotalsSummary
         var monthWeekHourSummaries: [MonthWeekHourSummary]
         var dayResultsByDate: [Date: ComputationResult]
-        var weekBadgesByDate: [Date: WeekBadgeData]
         var displayedMonthTipTotalCents: Int
         var tipCentsByDate: [Date: Int]
         var holidayDates: Set<Date>
@@ -72,14 +68,13 @@ struct CalendarTabView: View {
             displayedMonthSummary: TotalsSummary(),
             monthWeekHourSummaries: [],
             dayResultsByDate: [:],
-            weekBadgesByDate: [:],
             displayedMonthTipTotalCents: 0,
             tipCentsByDate: [:],
             holidayDates: []
         )
     }
 
-    private static let initialBackgroundCloudSyncRadiusMonths = 3
+    private static let initialBackgroundCloudSyncRadiusMonths = 1
 
     @EnvironmentObject private var cloudKitService: CloudKitService
     @Environment(\.modelContext) private var modelContext
@@ -218,6 +213,9 @@ struct CalendarTabView: View {
                 derivedSnapshotTask?.cancel()
                 derivedSnapshotTask = nil
             }
+            .onReceive(NotificationCenter.default.publisher(for: .payScopeCloudDidReload)) { _ in
+                Task { await loadData(mode: .fullSync) }
+            }
             .onReceive(previewRefreshTimer) { value in
                 now = value
             }
@@ -251,6 +249,7 @@ struct CalendarTabView: View {
                     settings: settings,
                     onDaySaved: applyDayEditorChange,
                     previewEntry: entry(for: editorDate),
+                    seededComputation: selection.computation,
                     seededEntries: entries,
                     seededHolidayDays: importedHolidays,
                     usesSeededContext: true
@@ -262,7 +261,11 @@ struct CalendarTabView: View {
                     saveAccessibilityLabel: state.saveAccessibilityLabel,
                     dateRange: tipEditorDateRange(containing: state.initialDate),
                     initialDate: state.initialDate,
-                    initialAmountCents: state.initialAmountCents
+                    initialAmountCents: state.initialAmountCents,
+                    onDelete: state.isEditingExistingTip ? {
+                        deleteTipsFromCalendar(for: state.initialDate)
+                        selectedTipEditorState = nil
+                    } : nil
                 ) { date, amountCents in
                     saveTipFromCalendar(
                         date: date,
@@ -409,9 +412,6 @@ struct CalendarTabView: View {
         hasher.combine(settings.effectiveHolidayCreditingMode.rawValue)
         hasher.combine(settings.effectiveHolidayFixedSeconds)
         hasher.combine(settings.scheduledWorkdaysCount)
-        hasher.combine(settings.effectiveShowCalendarWeekNumbers)
-        hasher.combine(settings.effectiveShowCalendarWeekHours)
-        hasher.combine(settings.effectiveShowCalendarWeekPay)
         hasher.combine(settings.effectiveShowTipsButton)
         hasher.combine(settings.effectiveCalendarSummaryDisplayMode.rawValue)
         hasher.combine(settings.netWageTaxPercent ?? -1)
@@ -436,9 +436,6 @@ struct CalendarTabView: View {
         let holidaySnapshots = importedHolidays.map(CalendarHolidaySnapshot.init)
         let options = CalendarDerivedOptions(
             displayedMonth: displayedMonth.startOfMonthLocal(),
-            showsWeekNumbers: settings.effectiveShowCalendarWeekNumbers,
-            showsWeekHours: settings.effectiveShowCalendarWeekHours,
-            showsWeekPay: settings.effectiveShowCalendarWeekPay,
             holidayCountryCode: normalizedHolidayCountryCode,
             holidaySubdivisionCode: normalizedHolidaySubdivisionCode
         )
@@ -508,13 +505,6 @@ struct CalendarTabView: View {
             calendar: calendar
         )
 
-        let weekBadgesByDate = weekBadgeLookup(
-            for: dates,
-            context: &context,
-            options: options,
-            calendar: calendar
-        )
-
         let holidayDates = Set(
             holidays
                 .filter {
@@ -529,7 +519,6 @@ struct CalendarTabView: View {
             displayedMonthSummary: monthSummary,
             monthWeekHourSummaries: monthWeekSummaries,
             dayResultsByDate: dayResultsByDate,
-            weekBadgesByDate: weekBadgesByDate,
             displayedMonthTipTotalCents: tipCentsByDate.values.reduce(0, +),
             tipCentsByDate: tipCentsByDate,
             holidayDates: holidayDates
@@ -613,79 +602,12 @@ struct CalendarTabView: View {
         return weeks
     }
 
-    nonisolated private static func weekBadgeLookup(
-        for dates: [Date],
-        context: inout CalculationContext,
-        options: CalendarDerivedOptions,
-        calendar: Calendar
-    ) -> [Date: WeekBadgeData] {
-        guard options.showsWeekNumbers || options.showsWeekHours || options.showsWeekPay else { return [:] }
-
-        var lookup: [Date: WeekBadgeData] = [:]
-        for index in stride(from: 0, to: dates.count, by: 7) {
-            let dayDate = dates[index].startOfDayLocal(calendar: calendar)
-            lookup[dayDate] = weekBadgeData(for: dayDate, context: &context, options: options, calendar: calendar)
-        }
-        return lookup
-    }
-
-    nonisolated private static func weekBadgeData(
-        for date: Date,
-        context: inout CalculationContext,
-        options: CalendarDerivedOptions,
-        calendar: Calendar
-    ) -> WeekBadgeData {
-        let day = date.startOfDayLocal(calendar: calendar)
-        let weekStart = weekStartDate(for: day, calendar: calendar)
-        let weekEnd = weekStart.addingDays(6, calendar: calendar)
-        let summary = context.periodSummary(from: weekStart, to: weekEnd)
-
-        let weekNumber = options.showsWeekNumbers
-            ? calendarWeekNumber(for: weekStart, calendar: calendar)
-            : nil
-
-        var detailParts: [String] = []
-        if options.showsWeekHours {
-            detailParts.append("\(hhmmString(seconds: summary.totalSeconds)) h")
-        }
-        if options.showsWeekPay {
-            detailParts.append(compactCurrencyString(cents: summary.totalCents))
-        }
-
-        return WeekBadgeData(
-            weekNumber: weekNumber,
-            detailText: detailParts.isEmpty ? nil : detailParts.joined(separator: " · ")
-        )
-    }
-
-    nonisolated private static func weekStartDate(for date: Date, calendar: Calendar) -> Date {
-        let normalized = date.startOfDayLocal(calendar: calendar)
-        let weekday = calendar.component(.weekday, from: normalized)
-        let desired = 2
-        let diff = (weekday - desired + 7) % 7
-        return normalized.addingDays(-diff, calendar: calendar)
-    }
-
-    nonisolated private static func calendarWeekNumber(for date: Date, calendar: Calendar) -> Int {
-        var calendar = calendar
-        calendar.firstWeekday = 2
-        return calendar.component(.weekOfYear, from: date.startOfDayLocal(calendar: calendar))
-    }
-
     nonisolated private static func isVisibleInCalendarCell(_ entry: CalculationInputSnapshot) -> Bool {
         if (entry.manualWorkedSeconds ?? 0) > 0 { return true }
         if (entry.creditedOverrideSeconds ?? 0) > 0 { return true }
         if entry.type != .work { return true }
         if let start = entry.shiftStart, let end = entry.shiftEnd, end > start { return true }
         return false
-    }
-
-    nonisolated private static func compactCurrencyString(cents: Int) -> String {
-        let value = NSNumber(value: Double(cents) / 100)
-        let formatter = NumberFormatter()
-        formatter.numberStyle = .currency
-        formatter.maximumFractionDigits = 0
-        return formatter.string(from: value) ?? "0"
     }
 
     nonisolated private static func hhmmString(seconds: Int) -> String {
@@ -731,20 +653,8 @@ struct CalendarTabView: View {
     private func expandBackgroundCloudSyncWindowAfterSwipe(delta: Int, targetMonth: Date) {
         guard delta != 0 else { return }
 
-        var nextWindow = backgroundCloudSyncWindow
-        let normalizedTarget = targetMonth.startOfMonthLocal()
-
-        if delta > 0 {
-            let expandedEnd = Self.monthAdding(1, to: nextWindow.endMonth)
-            nextWindow.endMonth = max(expandedEnd, normalizedTarget)
-        } else {
-            let expandedStart = Self.monthAdding(-1, to: nextWindow.startMonth)
-            nextWindow.startMonth = min(expandedStart, normalizedTarget)
-        }
-
-        if nextWindow != backgroundCloudSyncWindow {
-            backgroundCloudSyncWindow = nextWindow
-        }
+        // Keep adjacent months available without growing the sync range forever.
+        backgroundCloudSyncWindow = Self.initialBackgroundCloudSyncWindow(reference: targetMonth)
     }
 
     private var displayedMonthBounds: (Date, Date) {
@@ -1500,7 +1410,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         let entriesByDate = service.makeEntriesByDateLookup(from: entries)
         let dayResultsByDate = derivedSnapshot.dayResultsByDate
         let holidayDateSet = derivedSnapshot.holidayDates
-        let weekBadgesByDate = derivedSnapshot.weekBadgesByDate
         let tipCentsByDate = derivedSnapshot.tipCentsByDate
 
         return GeometryReader { geo in
@@ -1514,9 +1423,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                     let dayDate = date.startOfDayLocal()
                     let entry = entriesByDate[dayDate]
                     let isHoliday = holidayDateSet.contains(dayDate) || entry?.type == .holiday
-                    let weekBadgeData = shouldShowWeekBadge && index % 7 == 0
-                        ? weekBadgesByDate[dayDate]
-                        : nil
                     let displayedTipCents = settings.effectiveShowTipsButton
                         ? tipCentsByDate[dayDate] ?? 0
                         : 0
@@ -1530,7 +1436,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                         result: dayResultsByDate[dayDate],
                         isHoliday: isHoliday,
                         displayedTipCents: displayedTipCents,
-                        weekBadgeData: weekBadgeData,
                         popoverArrowEdge: popoverArrowEdge,
                         isInDisplayedMonth: Calendar.current.isDate(date, equalTo: displayedMonth, toGranularity: .month)
                     )
@@ -1934,7 +1839,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         result: ComputationResult?,
         isHoliday: Bool,
         displayedTipCents: Int,
-        weekBadgeData: WeekBadgeData?,
         popoverArrowEdge: Edge,
         isInDisplayedMonth: Bool
     ) -> some View {
@@ -2113,13 +2017,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                     }
                 }
             )
-            .overlay(alignment: .topLeading) {
-                if let weekBadgeData {
-                    weekBadgeView(weekBadgeData, muted: !isInDisplayedMonth || (isWeekend && !effectiveIsHoliday))
-                        .padding(.top, 7)
-                        .padding(.leading, 7)
-                }
-            }
             .shadow(
                 color: !isInDisplayedMonth
                     ? .clear
@@ -2170,7 +2067,11 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
     }
 
     private func presentDayEditor(for date: Date) {
-        let selection = CalendarDaySelection(date: date.startOfDayLocal())
+        let day = date.startOfDayLocal()
+        let selection = CalendarDaySelection(
+            date: day,
+            computation: derivedSnapshot.dayResultsByDate[day]
+        )
         selectedPopoverDay = nil
         DispatchQueue.main.async {
             selectedEditorDay = selection
@@ -2390,11 +2291,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
     private func needsDarkRedCalendarContrast(for entry: DayEntry?, isHoliday: Bool) -> Bool {
         guard colorScheme == .dark, let entry else { return false }
 
-        if entry.type == .work {
-            return settings.themeAccent == .red
-        }
-
-        if isHoliday {
+        if isHoliday && entry.type != .work {
             return isWarmRedCategory(settings.effectiveHolidayCategoryColor)
         }
 
@@ -2502,32 +2399,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
 
     private func germanMonthYear(_ date: Date) -> String {
         Self.monthYearFormatter.string(from: date)
-    }
-
-    private var shouldShowWeekBadge: Bool {
-        settings.effectiveShowCalendarWeekNumbers ||
-        settings.effectiveShowCalendarWeekHours ||
-        settings.effectiveShowCalendarWeekPay
-    }
-
-    private func weekBadgeView(_ data: WeekBadgeData, muted: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            if let weekNumber = data.weekNumber {
-                Text("KW \(weekNumber)")
-            }
-            if let detailText = data.detailText {
-                Text(detailText)
-            }
-        }
-        .font(.caption2.weight(.semibold))
-        .lineLimit(1)
-        .foregroundStyle(muted ? .secondary : settings.themeAccent.color)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill((muted ? Color.secondary : settings.themeAccent.color).opacity(0.12))
-        )
     }
 
     private func calendarCellMetricModel(
@@ -2831,8 +2702,13 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
 
     private func deleteDayEntry(for date: Date) {
         // Optimistic UI update: remove the local entry immediately so the calendar reflects the change
+        if let tip = LocalTipEntryStore.shared.preserveTipBeforeDeletingShift(
+            localStore.load(on: date) ?? entry(for: date)
+        ) {
+            tipEntries.append(tip)
+            syncTipFromCalendar(tip)
+        }
         entries.removeAll { $0.date.isSameLocalDay(as: date) }
-        deleteLegacyTips(on: date)
         localStore.delete(on: date)
 
         Task { @MainActor in
@@ -2847,26 +2723,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         }
     }
 
-    private func deleteLegacyTips(on date: Date) {
-        let tipsForDay = LocalTipEntryStore.shared
-            .loadAll()
-            .filter { $0.date.isSameLocalDay(as: date) }
-        guard !tipsForDay.isEmpty else { return }
-
-        tipEntries.removeAll { $0.date.isSameLocalDay(as: date) }
-        for tip in tipsForDay {
-            LocalTipEntryStore.shared.delete(tip)
-            Task {
-                do {
-                    try await cloudKitService.deleteTipEntry(tip)
-                } catch {
-                    #if DEBUG
-                    print("Failed to delete legacy tip entry for \(date): \(error)")
-                    #endif
-                }
-            }
-        }
-    }
 
     private func applyDayEditorChange(_ dayDate: Date, _ entry: DayEntry?) {
         let localDay = dayDate.startOfDayLocal()
@@ -3446,11 +3302,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
     }
 }
 
-private struct WeekBadgeData: Sendable {
-    let weekNumber: Int?
-    let detailText: String?
-}
-
 private struct CalendarCellTimeRow: Identifiable {
     let text: String
 
@@ -3696,6 +3547,7 @@ private struct CalendarCellMorphMetricView: View {
 
 private struct CalendarDaySelection: Identifiable {
     let date: Date
+    let computation: ComputationResult?
 
     var id: String {
         "day-editor-\(date.startOfDayLocal().timeIntervalSinceReferenceDate)"
@@ -4405,20 +4257,22 @@ private struct ShiftViewPopover: View {
 
         return VStack(alignment: .leading, spacing: 12) {
 
-            timeRangeRow(
-                start: startTimeText(for: entry),
-                end: endText.time,
-                endSuffix: endText.suffix,
-                duration: durationText
-            )
+            if entry.type == .work {
+                timeRangeRow(
+                    start: startTimeText(for: entry),
+                    end: endText.time,
+                    endSuffix: endText.suffix,
+                    duration: durationText
+                )
+            }
 
             LazyVGrid(columns: metricColumns, spacing: 7) {
 
                 compactMetric(
-                    label: "Pause",
-                    value: breakValueText(for: entry),
+                    label: entry.type == .work ? "Pause" : "Stunden",
+                    value: entry.type == .work ? breakValueText(for: entry) : durationText,
                     suffix: "h",
-                    systemImage: "pause.fill",
+                    systemImage: entry.type == .work ? "pause.fill" : "clock.fill",
                     columnAlignment: .leading
                 )
 
@@ -4451,23 +4305,21 @@ private struct ShiftViewPopover: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: actionHeight)
 
-            tipOnlyActionButton(
+            headerIconButton(
                 systemImage: "pencil",
-                tint: accent,
-                accessibilityLabel: "Trinkgeld bearbeiten"
+                tint: accent
             ) {
                 onEditTip(dayStart)
             }
-            .frame(height: actionHeight)
+            .accessibilityLabel("Trinkgeld bearbeiten")
 
-            tipOnlyActionButton(
+            headerIconButton(
                 systemImage: "trash",
-                tint: .red,
-                accessibilityLabel: "Trinkgeld löschen"
+                tint: .red
             ) {
                 showDeleteTipConfirm = true
             }
-            .frame(height: actionHeight)
+            .accessibilityLabel("Trinkgeld löschen")
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 12)
@@ -4647,51 +4499,6 @@ private struct ShiftViewPopover: View {
             isGlassInteractive: isGlassInteractive,
             columnAlignment: columnAlignment
         )
-    }
-
-    private func tipOnlyActionButton(
-        systemImage: String,
-        tint: Color,
-        accessibilityLabel: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
-
-        return Button(action: action) {
-            Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .black))
-                .foregroundStyle(tint)
-                .frame(width: 42)
-                .frame(maxHeight: .infinity)
-                .payScopeContentSurface(
-                    accent: tint,
-                    in: shape,
-                    emphasis: 0.18,
-                    shadowOpacity: 0.015
-                )
-                .glassEffect(
-                    .regular
-                        .tint(tint.opacity(colorScheme == .light ? 0.18 : 0.13))
-                        .interactive(),
-                    in: .rect(cornerRadius: 10)
-                )
-                .overlay(
-                    shape
-                        .stroke(.white.opacity(0.18), lineWidth: 0.65)
-                        .blendMode(.softLight)
-                        .allowsHitTesting(false)
-                )
-                .contentShape(shape)
-        }
-        .buttonStyle(
-            PayScopeLiquidGlassPressButtonStyle(
-                accent: tint,
-                shape: shape,
-                tintOpacity: 0.06,
-                pressedScale: 0.98
-            )
-        )
-        .accessibilityLabel(accessibilityLabel)
     }
 
     private func compactMetric(
@@ -5037,7 +4844,13 @@ private struct TipEntrySheet: View {
                     saveAccessibilityLabel: state.saveAccessibilityLabel,
                     dateRange: dateRange,
                     initialDate: state.initialDate,
-                    initialAmountCents: state.initialAmountCents
+                    initialAmountCents: state.initialAmountCents,
+                    onDelete: state.tip.map { tip in
+                        {
+                            deleteTip(tip)
+                            editorState = nil
+                        }
+                    }
                 ) { date, amountCents in
                     saveTip(date: date, amountCents: amountCents, replacing: state.tip)
                     editorState = nil
@@ -5332,11 +5145,13 @@ private struct TipEntryEditorSheet: View {
     let title: String
     let saveAccessibilityLabel: String
     let dateRange: ClosedRange<Date>
+    let onDelete: (() -> Void)?
     let onSave: (Date, Int) -> Void
 
     @State private var selectedDate: Date
     @State private var amountText: String
     @State private var isDatePickerExpanded = false
+    @State private var showDeleteConfirmation = false
     private let accent = Color.green
 
     init(
@@ -5345,11 +5160,13 @@ private struct TipEntryEditorSheet: View {
         dateRange: ClosedRange<Date>,
         initialDate: Date,
         initialAmountCents: Int?,
+        onDelete: (() -> Void)? = nil,
         onSave: @escaping (Date, Int) -> Void
     ) {
         self.title = title
         self.saveAccessibilityLabel = saveAccessibilityLabel
         self.dateRange = dateRange
+        self.onDelete = onDelete
         self.onSave = onSave
         _selectedDate = State(initialValue: initialDate.startOfDayLocal())
         _amountText = State(initialValue: initialAmountCents.map(Self.amountText) ?? "")
@@ -5379,7 +5196,16 @@ private struct TipEntryEditorSheet: View {
                     .accessibilityLabel("Schließen")
                 }
 
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if onDelete != nil {
+                        Button(role: .destructive) {
+                            showDeleteConfirmation = true
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .accessibilityLabel("Trinkgeld löschen")
+                    }
+
                     Button {
                         guard let amountCents = parsedAmountCents else { return }
                         onSave(selectedDate, amountCents)
@@ -5390,6 +5216,15 @@ private struct TipEntryEditorSheet: View {
                     .disabled(parsedAmountCents == nil)
                     .accessibilityLabel(saveAccessibilityLabel)
                 }
+            }
+            .alert("Trinkgeld löschen?", isPresented: $showDeleteConfirmation) {
+                Button("Löschen", role: .destructive) {
+                    onDelete?()
+                    dismiss()
+                }
+                Button("Abbrechen", role: .cancel) { }
+            } message: {
+                Text("Das Trinkgeld wird gelöscht. Die Schicht bleibt erhalten.")
             }
         }
         .payScopeSheetSurface(accent: accent)

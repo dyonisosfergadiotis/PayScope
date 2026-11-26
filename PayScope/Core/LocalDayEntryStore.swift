@@ -328,8 +328,15 @@ final class LocalDayEntryStore: ObservableObject {
         guard let files = try? fileManager.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil) else {
             return []
         }
+        // Filenames use civil-day keys. Include a timezone margin, then check the
+        // decoded date exactly; unrelated history never needs to be opened.
+        let firstKey = Self.key(for: interval.start.addingTimeInterval(-172_800))
+        let lastKey = Self.key(for: interval.end.addingTimeInterval(172_800))
         var result: [CachedEntry] = []
         for url in files where url.pathExtension == "json" && !url.lastPathComponent.hasPrefix("deleted-") {
+            let key = url.deletingPathExtension().lastPathComponent
+            let isDayKey = key.count == 10 && key.allSatisfy { $0.isNumber || $0 == "-" }
+            if isDayKey && (key < firstKey || key > lastKey) { continue }
             guard let data = try? Data(contentsOf: url) else { continue }
             if let obj = try? isoDecoder.decode(CachedEntry.self, from: data), interval.contains(obj.date) {
                 result.append(obj)

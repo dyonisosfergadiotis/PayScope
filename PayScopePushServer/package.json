@@ -1,0 +1,1 @@
+{"name":"payscope-push","private":true,"type":"module","scripts":{"build":"cf build","deploy":"cf deploy","test":"node --test tests/*.test.mjs"},"devDependencies":{"@cloudflare/vite-plugin":"beta","@types/node":"^26.6.6","cf":"latest","typescript":"latest","vite":"latest"},"dependencies":{"node-app-attest":"^1.0.1"}}

@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "identifier": "de.dyonisosfergadiotis.payscope.dynamiclake",
+  "name": "PayScope",
+  "version": "1.7",
+  "developerName": "Dyonisos Fergadiotis",
+  "executable": "payscope-dynamiclake",
+  "autoStart": true,
+  "lake": { "size": "small" }
+}

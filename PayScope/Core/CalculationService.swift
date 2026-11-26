@@ -88,6 +88,18 @@ struct CalculationContext {
             return cached
         }
 
+        // An automatically credited value is a payroll snapshot. Existing
+        // vacation/holiday/sick days keep that saved value until an explicit
+        // history refresh recalculates and persists a replacement snapshot.
+        if let savedSeconds = savedAutoCreditedSeconds(for: day) {
+            let result = ComputationResult.ok(
+                valueSeconds: savedSeconds,
+                valueCents: service.payCents(for: savedSeconds, settings: settings)
+            )
+            dayCache[key] = result
+            return result
+        }
+
         let result: ComputationResult
         switch day.type {
         case .work, .manual:
@@ -266,6 +278,10 @@ struct CalculationContext {
     nonisolated private mutating func referenceSeconds(for day: CalculationInputSnapshot) -> Result<Int, WorkedSecondsError> {
         if let overrideSeconds = day.creditedOverrideSeconds {
             return .success(max(0, overrideSeconds))
+        }
+
+        if let savedSeconds = savedAutoCreditedSeconds(for: day) {
+            return .success(savedSeconds)
         }
 
         if day.type == .vacation, settings.effectiveVacationCreditingMode == .fixedValue {
@@ -602,9 +618,8 @@ struct CalculationService {
         let computedSeconds = max(0, computedSeconds)
 
         // Break display only changes the presence duration of actual work shifts.
-        // Credited days may carry a persisted auto-credit snapshot in
-        // `manualWorkedSeconds`; their authoritative value is the current
-        // credited computation instead.
+        // Credited days are already resolved by `dayComputation`, including a
+        // persisted auto-credit snapshot when the day has been saved.
         guard breakMode == .withBreak, day.type == .work else {
             return computedSeconds
         }
@@ -964,6 +979,10 @@ struct CalculationService {
     ) -> Result<Int, WorkedSecondsError> {
         if let overrideSeconds = day.creditedOverrideSeconds {
             return .success(max(0, overrideSeconds))
+        }
+
+        if let savedSeconds = savedAutoCreditedSeconds(for: day) {
+            return .success(savedSeconds)
         }
 
         if day.type == .vacation, settings.effectiveVacationCreditingMode == .fixedValue {

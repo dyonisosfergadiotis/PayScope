@@ -158,33 +158,126 @@ enum ThemeAccent: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum ShiftCategoryColor: String, Codable {
-    case monochrome
-    case mint
-    case sage
-    case sky
-    case aqua
-    case lavender
-    case lilac
-    case blush
-    case peach
-    case butter
-    case coral
+struct ShiftCategoryColor: RawRepresentable, Codable, Equatable {
+    let rawValue: String
+
+    nonisolated init?(rawValue: String) {
+        let value = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isNamedColor(value) || Self.hexComponents(from: value) != nil else {
+            return nil
+        }
+        self.rawValue = value
+    }
+
+    static let monochrome = ShiftCategoryColor(named: "monochrome")
+    static let mint = ShiftCategoryColor(named: "mint")
+    static let sage = ShiftCategoryColor(named: "sage")
+    static let sky = ShiftCategoryColor(named: "sky")
+    static let aqua = ShiftCategoryColor(named: "aqua")
+    static let lavender = ShiftCategoryColor(named: "lavender")
+    static let lilac = ShiftCategoryColor(named: "lilac")
+    static let blush = ShiftCategoryColor(named: "blush")
+    static let peach = ShiftCategoryColor(named: "peach")
+    static let butter = ShiftCategoryColor(named: "butter")
+    static let coral = ShiftCategoryColor(named: "coral")
 
     var color: Color {
-        switch self {
-        case .monochrome: return .primary
-        case .mint: return Color(red: 0.22, green: 0.78, blue: 0.56)
-        case .sage: return Color(red: 0.46, green: 0.72, blue: 0.30)
-        case .sky: return Color(red: 0.24, green: 0.58, blue: 0.92)
-        case .aqua: return Color(red: 0.16, green: 0.72, blue: 0.78)
-        case .lavender: return Color(red: 0.52, green: 0.42, blue: 0.88)
-        case .lilac: return Color(red: 0.70, green: 0.38, blue: 0.86)
-        case .blush: return Color(red: 0.90, green: 0.32, blue: 0.54)
-        case .peach: return Color(red: 0.94, green: 0.52, blue: 0.30)
-        case .butter: return Color(red: 0.88, green: 0.70, blue: 0.16)
-        case .coral: return Color(red: 0.90, green: 0.34, blue: 0.30)
+        if let components = Self.hexComponents(from: rawValue) {
+            return Color(
+                red: components.red,
+                green: components.green,
+                blue: components.blue,
+                opacity: components.alpha
+            )
         }
+
+        switch rawValue.lowercased() {
+        case "mint": return Color(red: 0.22, green: 0.78, blue: 0.56)
+        case "sage": return Color(red: 0.46, green: 0.72, blue: 0.30)
+        case "sky": return Color(red: 0.24, green: 0.58, blue: 0.92)
+        case "aqua": return Color(red: 0.16, green: 0.72, blue: 0.78)
+        case "lavender": return Color(red: 0.52, green: 0.42, blue: 0.88)
+        case "lilac": return Color(red: 0.70, green: 0.38, blue: 0.86)
+        case "blush": return Color(red: 0.90, green: 0.32, blue: 0.54)
+        case "peach": return Color(red: 0.94, green: 0.52, blue: 0.30)
+        case "butter": return Color(red: 0.88, green: 0.70, blue: 0.16)
+        case "coral": return Color(red: 0.90, green: 0.34, blue: 0.30)
+        default: return .primary
+        }
+    }
+
+    nonisolated init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let value = try container.decode(String.self)
+        guard let color = ShiftCategoryColor(rawValue: value) else {
+            throw DecodingError.dataCorruptedError(
+                in: container,
+                debugDescription: "Unsupported shift category color: \(value)"
+            )
+        }
+        self = color
+    }
+
+    nonisolated func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    private init(named value: String) {
+        rawValue = value
+    }
+
+    nonisolated private static func isNamedColor(_ value: String) -> Bool {
+        switch value.lowercased() {
+        case "monochrome", "mint", "sage", "sky", "aqua", "lavender",
+             "lilac", "blush", "peach", "butter", "coral":
+            return true
+        default:
+            return false
+        }
+    }
+
+    nonisolated private static func hexComponents(from value: String) -> (red: Double, green: Double, blue: Double, alpha: Double)? {
+        var hex = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if hex.hasPrefix("#") {
+            hex.removeFirst()
+        } else if hex.lowercased().hasPrefix("0x") {
+            hex.removeFirst(2)
+        }
+
+        let hexadecimalDigits = CharacterSet(charactersIn: "0123456789ABCDEFabcdef")
+        guard [3, 4, 6, 8].contains(hex.count),
+              hex.unicodeScalars.allSatisfy(hexadecimalDigits.contains),
+              let parsed = UInt64(hex, radix: 16) else {
+            return nil
+        }
+
+        let red: UInt64
+        let green: UInt64
+        let blue: UInt64
+        let alpha: UInt64
+
+        switch hex.count {
+        case 3, 4:
+            red = ((parsed >> (hex.count == 4 ? 12 : 8)) & 0xF) * 17
+            green = ((parsed >> (hex.count == 4 ? 8 : 4)) & 0xF) * 17
+            blue = ((parsed >> (hex.count == 4 ? 4 : 0)) & 0xF) * 17
+            alpha = hex.count == 4 ? (parsed & 0xF) * 17 : 255
+        case 6, 8:
+            red = (parsed >> (hex.count == 8 ? 24 : 16)) & 0xFF
+            green = (parsed >> (hex.count == 8 ? 16 : 8)) & 0xFF
+            blue = (parsed >> (hex.count == 8 ? 8 : 0)) & 0xFF
+            alpha = hex.count == 8 ? parsed & 0xFF : 255
+        default:
+            return nil
+        }
+
+        return (
+            Double(red) / 255,
+            Double(green) / 255,
+            Double(blue) / 255,
+            Double(alpha) / 255
+        )
     }
 }
 
@@ -395,7 +488,7 @@ extension Settings {
     func categoryColor(for type: DayType) -> Color {
         switch type {
         case .work:
-            return workCategoryColor?.color ?? themeAccent.color
+            return workCategoryColor?.color ?? .primary
         case .manual:
             return (manualCategoryColor ?? .lavender).color
         case .vacation:

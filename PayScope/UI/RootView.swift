@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import CloudKit
 import Combine
 import Network
 import SwiftData
@@ -11,7 +13,6 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     private let localStore = LocalDayEntryStore.shared
     private let calculationService = CalculationService()
-    @AppStorage("payscope.onboarding.completed.sticky") private var onboardingCompletionSticky = false
     @State private var settingsList: [Settings] = []
     @State private var entries: [DayEntry] = []
 
@@ -20,39 +21,31 @@ struct RootView: View {
     @State private var didBootstrapSettings = false
     @State private var hasSeenOfflineState = false
     @State private var hasHandledInitialActivePhase = false
-    @State private var isResolvingOnboardingGate = true
     @State private var pendingLiveActivitySyncTask: Task<Void, Never>?
     @State private var pendingWatchSnapshotSyncTask: Task<Void, Never>?
     @StateObject private var connectivityMonitor = ConnectivityMonitor()
     @StateObject private var watchSnapshotBridge = WatchSnapshotBridge()
 
+    @State private var showsOnboarding = false
     @State private var isLoadingData = false
 
     var body: some View {
         Group {
             if let settings = settingsList.first {
-                let hasCompletedOnboarding = settings.hasCompletedOnboarding || onboardingCompletionSticky
-                if isResolvingOnboardingGate && !hasCompletedOnboarding {
-                    ProgressView("iCloud-Status wird geprüft...")
-                } else if hasCompletedOnboarding {
-                    MainTabNavigationView(
-                        settings: settings,
-                        entries: entries,
-                        isOffline: !connectivityMonitor.isOnline
-                    )
-                    .task {
-                        guard !didRunInitialLiveActivitySync else { return }
-                        didRunInitialLiveActivitySync = true
+                MainTabNavigationView(
+                    settings: settings,
+                    isOffline: !connectivityMonitor.isOnline
+                )
+                .task {
+                    guard !didRunInitialLiveActivitySync else { return }
+                    didRunInitialLiveActivitySync = true
+                    await syncLiveActivity()
+                    scheduleWatchSnapshotSync()
+                    Task { @MainActor in
+                        await loadData()
                         await syncLiveActivity()
                         scheduleWatchSnapshotSync()
-                        Task { @MainActor in
-                            await loadData()
-                            await syncLiveActivity()
-                            scheduleWatchSnapshotSync()
-                        }
                     }
-                } else {
-                    OnboardingContainerView(settings: settings)
                 }
             } else {
                 ProgressView("PayScope wird vorbereitet...")
@@ -68,7 +61,7 @@ struct RootView: View {
                         if let newest = fetched.max(by: { $0.updatedAt < $1.updatedAt }) {
                             local = newest
 
-                            // Delete any duplicates so we never flip onboarding due to old records
+                            // Keep only the newest local settings singleton.
                             for s in fetched where s !== newest {
                                 modelContext.delete(s)
                             }
@@ -82,12 +75,14 @@ struct RootView: View {
                         }
 
                         settingsList = [local]
-                        if local.hasCompletedOnboarding {
-                            onboardingCompletionSticky = true
-                        }
                         await refreshSettingsFromCloud(pushLocalIfMissing: true)
-                        isResolvingOnboardingGate = false
+                        showsOnboarding = !local.hasCompletedOnboarding && !UserDefaults.standard.bool(forKey: "payscope.onboarding.completed.sticky")
                 }
+            }
+        }
+        .fullScreenCover(isPresented: $showsOnboarding) {
+            if let settings = settingsList.first {
+                OnboardingContainerView(settings: settings)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .dayEntriesDidChange)) { _ in
@@ -99,15 +94,41 @@ struct RootView: View {
                 .debounce(for: .seconds(1), scheduler: RunLoop.main)
         ) { _ in
             guard scenePhase == .active else { return }
-            Task { await loadData() }
-            scheduleLiveActivitySync()
+            Task {
+                refreshEntriesFromLocalStore()
+                await syncLiveActivity()
+            }
         }
         .onReceive(
             NotificationCenter.default.publisher(for: .settingsDidChange)
                 .receive(on: RunLoop.main)
         ) { _ in
+            scheduleLiveActivitySync()
             scheduleWatchSnapshotSync()
             reloadAppWidgets()
+        }
+        .task {
+            PayScopeChangeSync.shared.installReload {
+                await refreshSettingsFromCloud(pushLocalIfMissing: false)
+                while isLoadingData {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                let success = await loadData()
+                await syncLiveActivity()
+                syncWatchSnapshotIfPossible()
+                reloadAppWidgets()
+                NotificationCenter.default.post(name: .payScopeCloudDidReload, object: nil)
+                return success
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .CKAccountChanged)) { _ in
+            Task {
+                try? await PayScopeChangeSync.shared.ensureSubscriptions()
+                await PayScopeChangeSync.shared.requestReload()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .payScopePushChanged)) { _ in
+            scheduleLiveActivitySync()
         }
         .onReceive(NotificationCenter.default.publisher(for: .watchSnapshotRefreshRequested)) { notification in
             Task {
@@ -137,13 +158,16 @@ struct RootView: View {
             AppIconManager.applyIcon(for: newAccent)
             #endif
         }
+        .task(id: scenePhase) { await maintainLocalLiveActivity() }
         .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .background { Task { await syncLiveActivity() } }
             if newPhase == .active {
                 #if os(iOS)
                 if let accent = settingsList.first?.themeAccent {
                     AppIconManager.applyIcon(for: accent)
                 }
                 #endif
+                Task { try? await PayScopeChangeSync.shared.ensureSubscriptions() }
                 // Initial activation already runs startup tasks above.
                 if !hasHandledInitialActivePhase {
                     hasHandledInitialActivePhase = true
@@ -152,9 +176,9 @@ struct RootView: View {
                 // Refresh all cloud-backed state when returning to foreground.
                 Task {
                     await refreshSettingsFromCloud(pushLocalIfMissing: false)
-                    await loadData()
+                    await loadDataAfterCurrentLoad()
+                    await syncLiveActivity()
                 }
-                scheduleLiveActivitySync()
                 scheduleWatchSnapshotSync()
                 return
             }
@@ -167,11 +191,25 @@ struct RootView: View {
 
             guard hasSeenOfflineState else { return }
             hasSeenOfflineState = false
-            Task { await refreshSettingsFromCloud(pushLocalIfMissing: true) }
+            Task {
+                await refreshSettingsFromCloud(pushLocalIfMissing: true)
+                await loadDataAfterCurrentLoad()
+                await syncLiveActivity()
+            }
         }
         .onDisappear {
             pendingLiveActivitySyncTask?.cancel()
             pendingWatchSnapshotSyncTask?.cancel()
+        }
+    }
+
+    @MainActor
+    private func maintainLocalLiveActivity() async {
+        guard scenePhase == .active else { return }
+        while !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
+            await syncLiveActivity()
         }
     }
 
@@ -217,15 +255,13 @@ struct RootView: View {
     @MainActor
     private func syncLiveActivity() async {
         guard !isSyncingLiveActivity else { return }
-        guard let settings = settingsList.first, settings.hasCompletedOnboarding else { return }
+        guard let settings = settingsList.first else { return }
 
         isSyncingLiveActivity = true
         defer { isSyncingLiveActivity = false }
 
-        await PayScopeLiveActivityManager.syncAtAppLaunch(
-            settings: settings,
-            entries: mergedEntriesForLiveActivity()
-        )
+        let scheduleEntries = mergedEntriesForLiveActivity()
+        await PayScopeLiveActivityManager.syncAtAppLaunch(settings: settings, entries: scheduleEntries)
     }
 
     private func mergedEntriesForLiveActivity() -> [DayEntry] {
@@ -261,7 +297,7 @@ struct RootView: View {
 
     @MainActor
     private func syncWatchSnapshotIfPossible() {
-        guard let settings = settingsList.first, settings.hasCompletedOnboarding else { return }
+        guard let settings = settingsList.first else { return }
 
         let mergedEntries = mergedEntriesForWatchSnapshot()
         let entriesByDate = calculationService.makeEntriesByDateLookup(from: mergedEntries)
@@ -283,7 +319,7 @@ struct RootView: View {
                 dayTypeRawValue: day.type.rawValue,
                 dayTypeLabel: day.type.label,
                 iconName: day.type.icon,
-                categoryColorRawValue: settings.categoryColorSelection(for: day.type)?.rawValue ?? settings.themeAccent.rawValue,
+                categoryColorRawValue: settings.categoryColorSelection(for: day.type)?.rawValue ?? ShiftCategoryColor.monochrome.rawValue,
                 workedSeconds: result.valueSecondsOrZero,
                 payCents: result.valueCentsOrZero,
                 earnedSoFarSeconds: earnedSoFarSeconds,
@@ -309,6 +345,12 @@ struct RootView: View {
     }
 
     @MainActor
+    private func refreshEntriesFromLocalStore() {
+        entries = localStore.loadAll(in: watchSnapshotSyncInterval()).sorted { $0.date < $1.date }
+        scheduleWatchSnapshotSync(delayNanoseconds: 300_000_000)
+    }
+
+    @MainActor
     private func loadDataAfterCurrentLoad() async {
         while isLoadingData {
             try? await Task.sleep(nanoseconds: 50_000_000)
@@ -317,8 +359,9 @@ struct RootView: View {
     }
 
     @MainActor
-    private func loadData() async {
-        guard !isLoadingData else { return }
+    @discardableResult
+    private func loadData() async -> Bool {
+        guard !isLoadingData else { return false }
         isLoadingData = true
         defer { isLoadingData = false }
 
@@ -349,11 +392,13 @@ struct RootView: View {
             entries = merged.values.sorted { $0.date < $1.date }
             localStore.upsertMany(cloudEntries, notify: false)
             scheduleWatchSnapshotSync()
+            return true
         } catch {
             #if DEBUG
             print("Failed to load data from CloudKit: \(error)")
             #endif
             scheduleWatchSnapshotSync()
+            return false
         }
     }
 
@@ -372,53 +417,31 @@ struct RootView: View {
     ) async {
         defer { scheduleWatchSnapshotSync() }
         guard let local = settingsList.first else { return }
-
-        if onboardingCompletionSticky && !local.hasCompletedOnboarding {
-            local.hasCompletedOnboarding = true
-            try? modelContext.save()
-            settingsList = [local]
-        }
+        cloudKitService.applyPendingCategoryColors(to: local)
+        cloudKitService.applyPendingTipsPreferences(to: local)
+        guard cloudKitService.pendingSettingsWrites == 0 else { return }
+        let writeGeneration = cloudKitService.settingsWriteGeneration
 
         do {
             if let remote = try await cloudKitService.fetchSettingsSingleton() {
-                let keepCompletedOnboarding = local.hasCompletedOnboarding || onboardingCompletionSticky
-                let localLooksUnconfigured =
-                    !local.hasCompletedOnboarding &&
-                    local.hourlyRateCents == nil &&
-                    local.monthlySalaryCents == nil &&
-                    local.weeklyTargetSeconds == nil
-
-                // If local state is still a blank default, prefer remote regardless of timestamps.
-                if preferRemote || remote.updatedAt > local.updatedAt || localLooksUnconfigured {
-                    local.applyValues(from: remote)
-                    if keepCompletedOnboarding || remote.hasCompletedOnboarding {
-                        local.hasCompletedOnboarding = true
-                    }
-                    if local.hasCompletedOnboarding {
-                        onboardingCompletionSticky = true
-                    }
-                    try? modelContext.save()
-                    settingsList = [local]
-                } else if remote.hasCompletedOnboarding && !local.hasCompletedOnboarding {
-                    // Onboarding completion is monotonic: once completed on any device,
-                    // do not force onboarding again on this device.
-                    local.hasCompletedOnboarding = true
-                    local.updatedAt = max(local.updatedAt, remote.updatedAt)
-                    onboardingCompletionSticky = true
-                    try? modelContext.save()
-                    settingsList = [local]
-                } else if local.hasCompletedOnboarding && !remote.hasCompletedOnboarding {
-                    // Keep completion monotonic across devices even if the cloud copy is stale.
-                    try? modelContext.save()
-                    try await cloudKitService.saveSettings(local)
-                } else if pushLocalIfMissing && local.updatedAt > remote.updatedAt {
-                    try? modelContext.save()
+                // Ignore a fetch started before an explicit settings edit.
+                guard cloudKitService.pendingSettingsWrites == 0,
+                      cloudKitService.settingsWriteGeneration == writeGeneration else { return }
+                local.applyValues(from: remote)
+                cloudKitService.applyPendingCategoryColors(to: local)
+                cloudKitService.applyPendingTipsPreferences(to: local)
+                try? modelContext.save()
+                settingsList = [local]
+                if cloudKitService.hasPendingCategoryColors || cloudKitService.hasPendingTipsPreferences {
                     try await cloudKitService.saveSettings(local)
                 }
+                cloudKitService.publishAppearanceSettings(local)
                 return
             }
 
-            if pushLocalIfMissing || local.hasCompletedOnboarding {
+            guard cloudKitService.pendingSettingsWrites == 0,
+                  cloudKitService.settingsWriteGeneration == writeGeneration else { return }
+            if pushLocalIfMissing {
                 try? modelContext.save()
                 try await cloudKitService.saveSettings(local)
             }
@@ -453,24 +476,20 @@ private enum MainAppTab: Hashable {
     case stats
     case hoursAccount
     case settings
-    case today
+    case addShift
 }
 
 private struct MainTabNavigationView: View {
     @Bindable var settings: Settings
-    let entries: [DayEntry]
     let isOffline: Bool
 
     @State private var selection: MainAppTab = .calendar
     @State private var previousContentSelection: MainAppTab = .calendar
     @State private var displayedMonth = Date().startOfMonthLocal()
     @State private var tabSelectionFeedbackTrigger = 0
-    @State private var isTodayFocusSheetPresented = false
-    @State private var now = Date()
+    @State private var isShiftEditorPresented = false
     @AppStorage(FeatureSplashNotes.storageKey) private var hasSeenFeatureSplash = false
 
-    private let service = CalculationService()
-    private let todayTabRefreshTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     var body: some View {
         TabView(selection: $selection) {
@@ -499,9 +518,9 @@ private struct MainTabNavigationView: View {
             }
 
             Tab(
-                "Heute",
-                systemImage: todayTabIcon,
-                value: MainAppTab.today,
+                "Schicht hinzufügen",
+                systemImage: "plus",
+                value: MainAppTab.addShift,
                 role: {
                     if #available(iOS 27, *) {
                         return .prominent
@@ -517,9 +536,9 @@ private struct MainTabNavigationView: View {
             .sensoryFeedback(.selection, trigger: tabSelectionFeedbackTrigger)
             .onChange(of: selection) { oldSelection, newSelection in
                 tabSelectionFeedbackTrigger += 1
-                if newSelection == .today {
-                    isTodayFocusSheetPresented = true
-                    selection = oldSelection == .today ? previousContentSelection : oldSelection
+                if newSelection == .addShift {
+                    isShiftEditorPresented = true
+                    selection = oldSelection == .addShift ? previousContentSelection : oldSelection
                 } else {
                     previousContentSelection = newSelection
                 }
@@ -528,14 +547,15 @@ private struct MainTabNavigationView: View {
                 guard isEnabled, selection == .hoursAccount else { return }
                 selection = .calendar
             }
-            .onReceive(todayTabRefreshTimer) { value in
-                now = value
-            }
-            .sheet(isPresented: $isTodayFocusSheetPresented) {
-                TodayFocusView(settings: settings, entriesOverride: entries)
-                    .presentationDetents([.fraction(0.58), .large])
-                    .presentationDragIndicator(.visible)
-                    .payScopeSheetSurface(accent: settings.themeAccent.color)
+            .sheet(isPresented: $isShiftEditorPresented) {
+                DayEditorView(
+                    date: Date(),
+                    settings: settings,
+                    onDaySaved: { date, _ in
+                        displayedMonth = date.startOfMonthLocal()
+                    },
+                    allowsDateSelection: true
+                )
             }
             .sheet(isPresented: featureSplashSheetBinding) {
                 FeatureSplashSheetView(
@@ -545,42 +565,6 @@ private struct MainTabNavigationView: View {
                         hasSeenFeatureSplash = true
                     }
                 )
-            }
-    }
-
-    private var todayTabIcon: String {
-        todayFocusEntry?.type.icon ?? DayType.work.icon
-    }
-
-    private var todayFocusEntry: DayEntry? {
-        let todayStart = now.startOfDayLocal()
-
-        if let active = service.activeShiftEntry(at: now, entries: entries) {
-            return active
-        }
-
-        if let today = entries.first(where: { $0.isRealTrackedDay && $0.date.isSameLocalDay(as: todayStart) }) {
-            if let end = today.shiftEnd,
-               now >= end.addingTimeInterval(15 * 60),
-               let next = nextShiftEntry(after: now) {
-                return next
-            }
-
-            return today
-        }
-
-        return nextShiftEntry(after: now)
-    }
-
-    private func nextShiftEntry(after referenceDate: Date) -> DayEntry? {
-        entries
-            .filter { entry in
-                guard entry.type == .work || entry.type == .manual else { return false }
-                guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start else { return false }
-                return start > referenceDate
-            }
-            .min { lhs, rhs in
-                (lhs.shiftStart ?? .distantFuture) < (rhs.shiftStart ?? .distantFuture)
             }
     }
 
@@ -671,6 +655,12 @@ struct HoursAccountTabView: View {
                 .payScopeBackground(accent: settings.themeAccent.color)
             case .embedded:
                 accountContent
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .payScopeCloudDidReload)) { _ in
+            Task {
+                while isLoadingData { try? await Task.sleep(nanoseconds: 50_000_000) }
+                await loadData()
             }
         }
         .task(id: referenceMonth) {
@@ -1580,6 +1570,107 @@ extension WatchSnapshotBridge: WCSessionDelegate {
     private func requestFreshSnapshotFromRootView(_ request: WatchSnapshotRefreshRequest) {
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: .watchSnapshotRefreshRequested, object: request)
+        }
+    }
+}
+
+/// Uses the native tab as the popover source so UIKit tracks its actual position.
+private struct TodayTabPopoverBridge: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let settings: Settings
+    let entries: [DayEntry]
+    let icon: String
+    let color: Color
+    let progress: Double?
+
+    func makeUIViewController(context: Context) -> Presenter {
+        Presenter()
+    }
+
+    func updateUIViewController(_ controller: Presenter, context: Context) {
+        controller.update = { [weak controller] in
+            guard let controller else { return }
+            controller.synchronize(self)
+        }
+        DispatchQueue.main.async { controller.update?() }
+    }
+
+    final class Presenter: UIViewController, UIPopoverPresentationControllerDelegate {
+        var update: (() -> Void)?
+        private var presentedFocus: UIViewController?
+        private var onDismiss: (() -> Void)?
+
+        override func loadView() {
+            view = UIView()
+            view.isUserInteractionEnabled = false
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            update?()
+        }
+
+        private func tabController(in controller: UIViewController) -> UITabBarController? {
+            if let tabs = controller as? UITabBarController { return tabs }
+            for child in controller.children {
+                if let tabs = tabController(in: child) { return tabs }
+            }
+            return nil
+        }
+
+        func synchronize(_ configuration: TodayTabPopoverBridge) {
+            guard let root = view.window?.rootViewController,
+                  let tabs = tabController(in: root), let today = tabs.tabs.last else { return }
+            let tint = UIColor(configuration.color).resolvedColor(with: tabs.traitCollection)
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 30, height: 30)).image { context in
+                if let progress = configuration.progress {
+                    let circle = UIBezierPath(ovalIn: CGRect(x: 1.5, y: 1.5, width: 27, height: 27))
+                    circle.lineWidth = 2
+                    tint.withAlphaComponent(0.18).setStroke()
+                    circle.stroke()
+                    let arc = UIBezierPath(arcCenter: CGPoint(x: 15, y: 15), radius: 13.5,
+                                           startAngle: -.pi / 2, endAngle: -.pi / 2 + 2 * .pi * progress,
+                                           clockwise: true)
+                    arc.lineWidth = 2
+                    arc.lineCapStyle = .round
+                    tint.setStroke()
+                    arc.stroke()
+                }
+                let size: CGFloat = configuration.progress == nil ? 23 : 16
+                let symbol = UIImage(systemName: configuration.icon,
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: .semibold))?
+                    .withTintColor(tint, renderingMode: .alwaysOriginal)
+                if let symbol {
+                    symbol.draw(at: CGPoint(x: (30 - symbol.size.width) / 2, y: (30 - symbol.size.height) / 2))
+                }
+            }.withRenderingMode(.alwaysOriginal)
+            today.image = image
+            onDismiss = { configuration.isPresented = false }
+            guard configuration.isPresented else { return }
+            guard presentedFocus == nil, tabs.presentedViewController == nil else { return }
+            let content = TodayFocusView(settings: configuration.settings, entriesOverride: configuration.entries)
+                .frame(width: 340)
+                .payScopePopoverSurface(accent: configuration.color)
+            let host = UIHostingController(rootView: content)
+            host.modalPresentationStyle = .popover
+            host.sizingOptions = .preferredContentSize
+            host.preferredContentSize = host.sizeThatFits(in: CGSize(width: 340, height: 800))
+            guard let popover = host.popoverPresentationController else { return }
+            popover.sourceItem = today
+            popover.permittedArrowDirections = [.up, .down]
+            popover.delegate = self
+            presentedFocus = host
+            tabs.present(host, animated: true)
+        }
+
+        func adaptivePresentationStyle(for controller: UIPresentationController,
+                                       traitCollection: UITraitCollection) -> UIModalPresentationStyle {
+            .none
+        }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            presentedFocus = nil
+            onDismiss?()
         }
     }
 }

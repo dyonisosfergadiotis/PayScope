@@ -48,6 +48,17 @@ final class LocalTipEntryStore {
         }
     }
 
+    /// Keep an embedded tip when its shift is removed. Separate tips already
+    /// represent the day's total and must not be duplicated.
+    @MainActor
+    func preserveTipBeforeDeletingShift(_ entry: DayEntry?) -> TipEntry? {
+        guard let entry, let amount = entry.tipAmountCents, amount > 0 else { return nil }
+        guard !loadAll().contains(where: { $0.date.isSameLocalDay(as: entry.date) }) else { return nil }
+        let tip = TipEntry(date: entry.date, amountCents: amount)
+        save(tip)
+        return tip
+    }
+
     func save(_ tip: TipEntry) {
         queue.sync {
             upsert(tip)

@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:DynamicLakePlugin}",
+            "name": "Debug payscope-dynamiclake",
+            "target": "payscope-dynamiclake",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug payscope-dynamiclake"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:DynamicLakePlugin}",
+            "name": "Release payscope-dynamiclake",
+            "target": "payscope-dynamiclake",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release payscope-dynamiclake"
+        }
+    ]
+}

@@ -32,6 +32,21 @@ final class WatchShiftViewModel: NSObject, ObservableObject {
         requestSnapshot(triggeredByUser: false)
     }
 
+    @MainActor
+    func refreshAfterCloudChange() async -> Bool {
+        let previous = snapshot?.generatedAt
+        refreshAutomatically()
+        // Keep the background push alive until the phone has supplied fresh data.
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline, !Task.isCancelled {
+            if let generatedAt = snapshot?.generatedAt, generatedAt > (previous ?? .distantPast) {
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+        }
+        return false
+    }
+
     private func requestSnapshot(triggeredByUser: Bool) {
         guard let session else { return }
 

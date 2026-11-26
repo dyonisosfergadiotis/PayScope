@@ -45,6 +45,9 @@ struct ContentView: View {
             now = value
         }
         .task {
+            PayScopeChangeSync.shared.installReload {
+                await viewModel.refreshAfterCloudChange()
+            }
             viewModel.refreshAutomatically()
         }
     }

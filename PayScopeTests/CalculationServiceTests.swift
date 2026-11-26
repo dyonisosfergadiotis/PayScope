@@ -19,6 +19,59 @@ final class CalculationServiceTests: XCTestCase {
         XCTAssertEqual(components.minute, 0)
     }
 
+    func testLocalCivilDayAtUTCMidnightDoesNotShiftBerlinDayBackwards() {
+        var berlin = Calendar(identifier: .gregorian)
+        berlin.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        let selectedDay = berlin.date(from: DateComponents(year: 2026, month: 9, day: 18))!
+
+        let storedDay = selectedDay.localCivilDayAtUTCMidnight(calendar: berlin)
+
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let components = utc.dateComponents([.year, .month, .day, .hour], from: storedDay)
+        XCTAssertEqual(components.year, 2026)
+        XCTAssertEqual(components.month, 9)
+        XCTAssertEqual(components.day, 18)
+        XCTAssertEqual(components.hour, 0)
+    }
+
+    func testHolidayPreviewUsesSelectedCivilDayForThirteenWeekRule() {
+        var berlin = Calendar(identifier: .gregorian)
+        berlin.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        let service = CalculationService(calendar: berlin)
+        let settings = Settings(
+            vacationLookbackCount: 1,
+            countMissingAsZero: false,
+            strictHistoryRequired: false,
+            holidayCreditingMode: .lookback13Weeks
+        )
+        let selectedLocalDay = berlin.date(from: DateComponents(year: 2026, month: 9, day: 18))!
+        let holiday = DayEntry(
+            date: selectedLocalDay.localCivilDayAtUTCMidnight(calendar: berlin),
+            type: .holiday
+        )
+        let correctFridayReference = DayEntry(
+            date: berlin.date(byAdding: .day, value: -7, to: selectedLocalDay)!
+                .localCivilDayAtUTCMidnight(calendar: berlin),
+            type: .work,
+            manualWorkedSeconds: 8 * 3600
+        )
+        let wrongThursdayReference = DayEntry(
+            date: berlin.date(byAdding: .day, value: -8, to: selectedLocalDay)!
+                .localCivilDayAtUTCMidnight(calendar: berlin),
+            type: .work,
+            manualWorkedSeconds: 2 * 3600
+        )
+
+        let result = service.dayComputation(
+            for: holiday,
+            allEntries: [holiday, correctFridayReference, wrongThursdayReference],
+            settings: settings
+        )
+
+        XCTAssertEqual(result.valueSecondsOrZero, 8 * 3600)
+    }
+
     func testSegmentValidation() {
         let now = Date()
         let invalid = TimeSegment(start: now, end: now.addingTimeInterval(3600), breakSeconds: 4000)
@@ -593,6 +646,54 @@ final class CalculationServiceTests: XCTestCase {
         XCTAssertEqual(displayed, currentCredit)
     }
 
+    func testExistingSickDayUsesSavedAutoCreditedSnapshot() {
+        let targetDate = dateFrom(year: 2026, month: 9, day: 18)
+        let savedCredit = 3 * 3600 + 13 * 60
+        let sickDay = DayEntry(
+            date: targetDate,
+            type: .sick,
+            manualWorkedSeconds: savedCredit
+        )
+        let reference = DayEntry(
+            date: targetDate.addingDays(-7, calendar: calendar),
+            type: .work,
+            manualWorkedSeconds: 6 * 3600
+        )
+        let settings = Settings(vacationLookbackCount: 1)
+
+        let result = CalculationService(calendar: calendar).dayComputation(
+            for: sickDay,
+            allEntries: [sickDay, reference],
+            settings: settings
+        )
+
+        XCTAssertEqual(result.valueSecondsOrZero, savedCredit)
+    }
+
+    func testExplicitCreditedRefreshIgnoresTargetsSavedSnapshot() {
+        let targetDate = dateFrom(year: 2026, month: 9, day: 18)
+        let sickDay = DayEntry(
+            date: targetDate,
+            type: .sick,
+            manualWorkedSeconds: 3 * 3600 + 13 * 60
+        )
+        let reference = DayEntry(
+            date: targetDate.addingDays(-7, calendar: calendar),
+            type: .work,
+            manualWorkedSeconds: 6 * 3600
+        )
+        let settings = Settings(vacationLookbackCount: 1)
+        let service = CalculationService(calendar: calendar)
+
+        let result = service.creditedResult(
+            for: sickDay,
+            entriesByDate: service.makeEntriesByDateLookup(from: [sickDay, reference]),
+            settings: settings
+        )
+
+        XCTAssertEqual(result.valueSecondsOrZero, 6 * 3600)
+    }
+
     func testCalendarHoursWithBreakUsesGrossDurationForWorkShift() {
         let start = dateFrom(year: 2026, month: 9, day: 18)
         let entry = DayEntry(date: start, type: .work)
@@ -607,6 +708,23 @@ final class CalculationServiceTests: XCTestCase {
         )
 
         XCTAssertEqual(displayed, 6 * 3600)
+    }
+
+    func testCalendarHoursWithoutBreakUsesComputedNetDurationForWorkShift() {
+        let start = dateFrom(year: 2026, month: 9, day: 18)
+        let entry = DayEntry(date: start, type: .work)
+        entry.shiftStart = start
+        entry.shiftEnd = start.addingTimeInterval(6 * 3600)
+        entry.breakSeconds = 30 * 60
+
+        let netSeconds = 5 * 3600 + 30 * 60
+        let displayed = CalculationService().calendarHoursSeconds(
+            for: entry,
+            computedSeconds: netSeconds,
+            breakMode: .withoutBreak
+        )
+
+        XCTAssertEqual(displayed, netSeconds)
     }
 
     func testLegalBreakToleranceCorrectionAtNineHoursWindow() {

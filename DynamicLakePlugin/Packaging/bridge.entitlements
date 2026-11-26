@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.application-identifier</key>
+	<string>8W4U9DBYVS.de.dyonisosfergadiotis.payscope.dynamiclake</string>
+	<key>com.apple.developer.team-identifier</key>
+	<string>8W4U9DBYVS</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>8W4U9DBYVS.DyonisosFergadiotis.PayScope</string>
+	</array>
+</dict>
+</plist>

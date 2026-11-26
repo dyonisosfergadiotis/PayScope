@@ -689,7 +689,7 @@ extension Settings {
     }
 
     var effectiveWorkCategoryColor: ShiftCategoryColor? {
-        workCategoryColor
+        workCategoryColor ?? .monochrome
     }
 
     var effectiveVacationCategoryColor: ShiftCategoryColor {
@@ -707,7 +707,7 @@ extension Settings {
     func categoryColor(for type: DayType) -> Color {
         switch type {
         case .work:
-            return effectiveWorkCategoryColor?.color ?? themeAccent.color
+            return effectiveWorkCategoryColor?.color ?? ShiftCategoryColor.monochrome.color
         case .manual:
             return effectiveManualCategoryColor.color
         case .vacation:
@@ -925,6 +925,17 @@ extension Date {
         utc.timeZone = TimeZone(secondsFromGMT: 0)!
         let comps = utc.dateComponents([.year, .month, .day], from: self)
         return utc.date(from: comps) ?? self
+    }
+
+    /// Returns UTC midnight carrying the year/month/day of this date in the
+    /// supplied local calendar. Use this when persisting a selected civil day.
+    nonisolated func localCivilDayAtUTCMidnight(calendar: Calendar = .current) -> Date {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        var components = calendar.dateComponents([.year, .month, .day], from: self)
+        components.calendar = utc
+        components.timeZone = utc.timeZone
+        return utc.date(from: components) ?? startOfDayUTC()
     }
 
     nonisolated func startOfMonthUTC() -> Date {

@@ -60,56 +60,129 @@ private struct TodayFocusContent: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            let isNarrow = geometry.size.width < 390
-            let horizontalPadding: CGFloat = isNarrow ? 14 : 16
-
-            VStack(spacing: 12) {
-                ArcProgressCard(
-                    progress: arcProgress,
-                    startLabel: shiftStartLabel,
-                    endLabel: shiftEndLabel,
-                    elapsedLabel: arcElapsedLabel,
-                    remainingLabel: arcRemainingLabel,
-                    badgeLabel: todayTypeLabel,
-                    badgeIcon: todayTypeIcon,
-                    totalHoursLabel: arcTotalHoursLabel,
-                    accent: focusAccentColor
-                )
-
-                if settings.effectiveLiveActivityPauseModeEnabled, canUsePauseMode {
-                    PauseModeButton(
-                        isPaused: activePauseSession != nil,
-                        pauseLabel: activePauseLabel,
-                        accent: focusAccentColor
-                    ) {
-                        Task {
-                            if activePauseSession != nil {
-                                _ = await PayScopeIntentActionService.endPause(now: now)
-                            } else {
-                                _ = await PayScopeIntentActionService.startPause(now: now)
-                            }
-                            self.now = Date()
-                        }
-                    }
-                }
-
-                ShiftStatsRow(
-                    weekValue: PayScopeFormatters.hhmmString(seconds: weekWorkedSeconds),
-                    pauseValue: breakSeconds > 0 ? PayScopeFormatters.hhmmString(seconds: breakSeconds) : "—",
-                    earnedValue: PayScopeFormatters.currencyString(cents: displayPayCents),
-                    accent: focusAccentColor
-                )
+        ViewThatFits(in: .vertical) {
+            focusContent
+            ScrollView {
+                focusContent
             }
-            .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
-            .padding(.horizontal, horizontalPadding)
-            .padding(.top, 12)
         }
         .onReceive(refreshTimer) { value in
             now = value
         }
         .animation(.snappy(duration: 0.35), value: focusAccentAnimationKey)
-        .payScopeBackground(accent: focusAccentColor, intensity: 1.18)
+    }
+
+    private var focusContent: some View {
+        VStack(spacing: 18) {
+            HStack(spacing: 12) {
+                Image(systemName: todayTypeIcon)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(focusAccentColor)
+                    .frame(width: 44, height: 44)
+                    .background(focusAccentColor.opacity(0.12), in: .circle)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(todayTypeLabel)
+                        .font(.headline)
+                        .foregroundStyle(focusAccentColor)
+                    Text(focusDateLabel)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+
+            VStack(spacing: 6) {
+                Text(focusStatusTitle)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(focusStatusValue)
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(focusAccentColor)
+                    .contentTransition(.numericText())
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+
+            VStack(spacing: 14) {
+                HStack(alignment: .top, spacing: 8) {
+                    timeEndpoint(title: "Start", value: shiftStartLabel, alignment: .leading)
+                    VStack(spacing: 5) {
+                        Text(settings.effectiveCalculateBreaks ? "Dauer (netto)" : "Dauer")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(compactDurationString(seconds: workedSeconds))
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                        HStack(spacing: 0) {
+                            Rectangle().frame(height: 1)
+                            Image(systemName: "arrow.right")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(focusAccentColor.opacity(0.65))
+                    }
+                    .frame(maxWidth: .infinity)
+                    timeEndpoint(title: "Ende", value: shiftEndLabel, alignment: .trailing)
+                }
+                Divider()
+                HStack {
+                    Label("Pause", systemImage: "pause.circle")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text(compactDurationString(seconds: breakSeconds))
+                        .monospacedDigit()
+                        .fontWeight(.semibold)
+                }
+                .font(.subheadline)
+            }
+            .padding(14)
+            .payScopePureGlassSurface(accent: focusAccentColor, cornerRadius: 20)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.75)
+        .padding(16)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var focusDateLabel: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.dateFormat = "EEEE · dd. MMM."
+        return formatter.string(from: timelineAnchorStart).replacingOccurrences(of: "..", with: ".")
+    }
+
+    private var focusStatusTitle: String {
+        guard let entry = todayEntry else { return "Heute" }
+        guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start,
+              entry.type == .work || entry.type == .manual else { return "Heute" }
+        if now < start { return "Schichtbeginn in" }
+        return now < end ? "Restdauer" : "Schicht beendet"
+    }
+
+    private var focusStatusValue: String {
+        guard let entry = todayEntry else { return "Keine Schicht geplant" }
+        guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start,
+              entry.type == .work || entry.type == .manual else { return entry.type.label }
+        if now < start {
+            return countdownDurationString(seconds: Int(start.timeIntervalSince(now)))
+        }
+        if now < end {
+            return compactDurationString(seconds: Int(end.timeIntervalSince(now)))
+        }
+        return compactDurationString(seconds: workedSeconds)
+    }
+
+    private func timeEndpoint(title: String, value: String, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 5) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(focusAccentColor)
+        }
+        .frame(maxWidth: .infinity, alignment: alignment == .leading ? .leading : .trailing)
     }
 
     private var todayStart: Date {
@@ -132,7 +205,7 @@ private struct TodayFocusContent: View {
 
     private var focusAccentAnimationKey: String {
         let type = todayEntry?.type ?? nextEntry?.type
-        let color = type.flatMap(settings.categoryColorSelection(for:))?.rawValue ?? settings.themeAccent.rawValue
+        let color = type.flatMap(settings.categoryColorSelection(for:))?.rawValue ?? ShiftCategoryColor.monochrome.rawValue
         return "\(type?.rawValue ?? "empty")-\(color)"
     }
 
@@ -217,27 +290,6 @@ private struct TodayFocusContent: View {
         }
 
         return session
-    }
-
-    private var canUsePauseMode: Bool {
-        guard
-            let day = todayEntry,
-            day.type == .work || day.type == .manual,
-            let start = day.shiftStart,
-            let end = day.shiftEnd,
-            start < now,
-            now < end
-        else {
-            return false
-        }
-
-        return true
-    }
-
-    private var activePauseLabel: String {
-        guard let activePauseSession else { return "Pause starten" }
-        let seconds = max(0, Int(min(now, activePauseSession.shiftEnd).timeIntervalSince(activePauseSession.startedAt)))
-        return "Pause \(PayScopeFormatters.hhmmString(seconds: seconds))"
     }
 
     private var displayWorkedSeconds: Int {
@@ -965,30 +1017,11 @@ private struct TodayFocusContent: View {
     }
 
     private func compactDurationString(seconds: Int) -> String {
-        let clamped = max(0, seconds)
-        let hours = clamped / 3600
-        let minutes = (clamped % 3600) / 60
-
-        if minutes == 0 {
-            return "\(hours) h"
-        }
-        if hours == 0 {
-            return "\(minutes) min"
-        }
-        return String(format: "%d:%02d h", hours, minutes)
+        "\(PayScopeFormatters.hhmmString(seconds: max(0, seconds))) h"
     }
 
     private func countdownDurationString(seconds: Int) -> String {
-        let clamped = max(0, seconds)
-        let days = clamped / 86_400
-        let hours = (clamped % 86_400) / 3_600
-        let minutes = (clamped % 3_600) / 60
-
-        if days == 0 {
-            return String(format: "%02d:%02d", hours, minutes)
-        }
-
-        return String(format: "%02d:%02d:%02d", days, hours, minutes)
+        PayScopeFormatters.hhmmString(seconds: max(0, seconds))
     }
 
     private func elapsedShiftSeconds(until now: Date, for day: DayEntry?) -> Int {
@@ -1203,74 +1236,27 @@ private struct ShiftStatsRow: View {
     let accent: Color
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 6) {
             StatTile(
                 icon: "clock",
                 value: weekValue,
-                label: "Diese Woche",
+                label: "Woche",
                 accent: accent
             )
             StatTile(
                 icon: "cup.and.saucer",
                 value: pauseValue,
-                label: "Pause heute",
+                label: "Pause",
                 accent: accent
             )
             StatTile(
                 icon: "eurosign",
                 value: earnedValue,
-                label: "Erarbeitet",
+                label: "Verdienst",
                 accent: accent,
                 accentValue: true
             )
         }
-    }
-}
-
-private struct PauseModeButton: View {
-    let isPaused: Bool
-    let pauseLabel: String
-    let accent: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                    .font(.system(size: 14, weight: .black, design: .rounded))
-                    .frame(width: 28, height: 28)
-                    .background(accent.opacity(0.16), in: Circle())
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(isPaused ? "Pause beenden" : "Pause starten")
-                        .font(.system(size: 15, weight: .black, design: .rounded))
-                        .lineLimit(1)
-                    Text(pauseLabel)
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 8)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                    .foregroundStyle(.secondary)
-            }
-            .foregroundStyle(accent)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity)
-            .payScopePureGlassSurface(
-                accent: accent,
-                cornerRadius: 18,
-                tintOpacity: isPaused ? 0.12 : 0.07,
-                shadowOpacity: 0.04,
-                isInteractive: true
-            )
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -1282,11 +1268,11 @@ private struct StatTile: View {
     var accentValue: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 5) {
             Image(systemName: icon)
-                .font(.system(size: 15, weight: .black, design: .rounded))
+                .font(.system(size: 13, weight: .semibold, design: .rounded))
                 .foregroundStyle(accent)
-                .frame(width: 30, height: 30)
+                .frame(width: 24, height: 24)
                 .payScopeLiquidGlassIcon(
                     accent: accent,
                     in: RoundedRectangle(cornerRadius: 10, style: .continuous),
@@ -1295,22 +1281,21 @@ private struct StatTile: View {
                 )
 
             Text(value)
-                .font(.system(size: 19, weight: .black, design: .rounded))
+                .font(.system(size: 18, weight: .bold, design: .rounded))
                 .foregroundStyle(accentValue ? accent : Color.primary)
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.58)
+                .minimumScaleFactor(0.8)
                 .payScopeNumericTransition(value: value)
 
             Text(label)
-                .font(.system(size: 10, weight: .bold, design: .rounded))
+                .font(.system(size: 12, weight: .medium, design: .rounded))
                 .foregroundStyle(.secondary)
-                .textCase(.uppercase)
-                .lineLimit(2)
+                .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, minHeight: 104, alignment: .leading)
+        .padding(10)
+        .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
         .payScopePureGlassSurface(
             accent: accent,
             cornerRadius: 16,

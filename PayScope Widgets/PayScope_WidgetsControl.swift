@@ -273,6 +273,30 @@ struct EndPauseControlIntent: LiveActivityIntent {
     }
 }
 
+struct ToggleNextShiftDetailsIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource { "Details der nächsten Schicht umschalten" }
+    static var description: IntentDescription {
+        IntentDescription("Öffnet oder schließt die Details der nächsten Schicht in der Live Activity.")
+    }
+    static var openAppWhenRun: Bool { false }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        for activity in Activity<PayScope_WidgetsAttributes>.activities {
+            var state = activity.content.state
+            state.isNextShiftExpanded = state.isNextShiftExpanded != true
+            await activity.update(
+                ActivityContent(
+                    state: state,
+                    staleDate: activity.content.staleDate,
+                    relevanceScore: activity.content.relevanceScore
+                )
+            )
+        }
+        return .result()
+    }
+}
+
 private struct AddTipControlIntent: AppIntent {
     static var title: LocalizedStringResource { "Trinkgeld hinzufügen" }
     static var description: IntentDescription {

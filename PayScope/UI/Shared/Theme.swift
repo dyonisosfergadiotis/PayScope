@@ -34,6 +34,31 @@ struct PayScopeAccentSwatch: View {
     }
 }
 
+/// Native menus need an Image to preserve a custom swatch in their action labels.
+struct PayScopeAccentMenuLabel: View {
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.colorScheme) private var colorScheme
+
+    let accent: ThemeAccent
+
+    var body: some View {
+        Label {
+            Text(accent.label)
+        } icon: {
+            let renderer = ImageRenderer(
+                content: PayScopeAccentSwatch(accent: accent, size: 12)
+                    .padding(2)
+                    .environment(\.colorScheme, colorScheme)
+            )
+            let _ = renderer.scale = displayScale
+            if let image = renderer.uiImage {
+                Image(uiImage: image)
+                    .renderingMode(.original)
+            }
+        }
+    }
+}
+
 private struct DiagonalHalfShape: Shape {
     func path(in rect: CGRect) -> Path {
         var path = Path()

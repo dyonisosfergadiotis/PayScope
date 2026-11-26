@@ -85,6 +85,14 @@ enum CloudKitReadRecordKeys {
     }
 }
 
+private enum UbiquitousAppearanceKey {
+    nonisolated static let work = "payscope.appearance.shiftColor.work.v1"
+    nonisolated static let manual = "payscope.appearance.shiftColor.manual.v1"
+    nonisolated static let vacation = "payscope.appearance.shiftColor.vacation.v1"
+    nonisolated static let holiday = "payscope.appearance.shiftColor.holiday.v1"
+    nonisolated static let sick = "payscope.appearance.shiftColor.sick.v1"
+}
+
 struct CloudSnapshot: Codable, Equatable {
     struct DayEntryPayload: Codable, Equatable {
         let date: Date
@@ -199,6 +207,12 @@ actor CloudKitReadService {
     private let container = CKContainer.default()
     private let privateDatabase = CKContainer.default().privateCloudDatabase
 
+    /// CloudKit sends a silent push after another device commits a matching change.
+    /// Stable IDs make registration safe to repeat on launch and manual sync.
+    func ensurePushSubscriptions() async throws {
+        try await PayScopeChangeSync.shared.ensureSubscriptions()
+    }
+
     func fetchSnapshot(in interval: DateInterval? = nil) async throws -> CloudSnapshot {
         try await verifyAccountAvailability()
 
@@ -241,7 +255,9 @@ actor CloudKitReadService {
             let interval = DateInterval(start: start, end: end)
             let dayEntries = try await fetchDayEntries(in: interval)
 
-            if dayEntries.contains(where: { isMenuBarShift($0, relevantAt: referenceDate) }) {
+            if dayEntries.contains(where: {
+                isMenuBarShift($0, relevantAt: referenceDate, calendar: calendar)
+            }) {
                 return CloudSnapshot(
                     settings: settings,
                     dayEntries: dayEntries,
@@ -257,6 +273,18 @@ actor CloudKitReadService {
             netWageConfigs: [],
             holidays: []
         )
+    }
+
+    /// Complete work schedule for the plugin. Search historical start dates as well:
+    /// an interval may still be active across any calendar boundary.
+    func fetchDynamicLakeSchedule() async throws -> (entries: [CloudSnapshot.DayEntryPayload], end: Date, account: String) {
+        try await verifyAccountAvailability()
+        let account = try await container.userRecordID().recordName
+        let end = Calendar.current.date(byAdding: .year, value: 1, to: Date())!
+        let entries = try await fetchDayEntries(in: DateInterval(start: .distantPast, end: end), requireComplete: true)
+        let currentAccount = try await container.userRecordID().recordName
+        guard account == currentAccount else { throw CloudKitReadServiceError.accountUnavailable }
+        return (entries.filter { $0.type == .work }, end, account)
     }
 
     private func verifyAccountAvailability() async throws {
@@ -279,15 +307,25 @@ actor CloudKitReadService {
 
     private func isMenuBarShift(
         _ entry: CloudSnapshot.DayEntryPayload,
-        relevantAt referenceDate: Date
+        relevantAt referenceDate: Date,
+        calendar: Calendar
     ) -> Bool {
-        guard entry.type == .work,
-              let start = entry.shiftStart,
-              let end = entry.shiftEnd,
-              end > start else {
+        switch entry.type {
+        case .work:
+            guard let start = entry.shiftStart,
+                  let end = entry.shiftEnd,
+                  end > start else {
+                return false
+            }
+            return end > referenceDate
+        case .vacation, .holiday, .sick:
+            let dayStart = calendar.startOfDay(for: entry.date)
+            let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart)
+                ?? dayStart.addingTimeInterval(86_400)
+            return dayEnd > referenceDate
+        case .manual:
             return false
         }
-        return end > referenceDate
     }
 
     private static func defaultSyncInterval(referenceDate: Date = Date(), calendar: Calendar = .current) -> DateInterval {
@@ -305,28 +343,29 @@ actor CloudKitReadService {
         return DateInterval(start: start, end: endMonth)
     }
 
-    private func queryRecords(_ query: CKQuery) async throws -> [CKRecord] {
+    private func queryRecords(_ query: CKQuery, requireComplete: Bool = false) async throws -> [CKRecord] {
         var all: [CKRecord] = []
         var page = try await privateDatabase.records(matching: query)
-        all.append(contentsOf: resolvePageRecords(page.matchResults))
+        all.append(contentsOf: try resolvePageRecords(page.matchResults, requireComplete: requireComplete))
 
         var cursor = page.queryCursor
         while let current = cursor {
             page = try await privateDatabase.records(continuingMatchFrom: current)
-            all.append(contentsOf: resolvePageRecords(page.matchResults))
+            all.append(contentsOf: try resolvePageRecords(page.matchResults, requireComplete: requireComplete))
             cursor = page.queryCursor
         }
         return all
     }
 
-    private func resolvePageRecords<S: Sequence>(_ matches: S) -> [CKRecord]
+    private func resolvePageRecords<S: Sequence>(_ matches: S, requireComplete: Bool) throws -> [CKRecord]
     where S.Element == (CKRecord.ID, Result<CKRecord, Error>) {
         var records: [CKRecord] = []
         for (_, result) in matches {
             switch result {
             case .success(let record):
                 records.append(record)
-            case .failure:
+            case .failure(let error):
+                if requireComplete { throw error }
                 // Best effort: ignore failed single-record matches and keep successful records.
                 continue
             }
@@ -361,17 +400,17 @@ actor CloudKitReadService {
         }
     }
 
-    private func fetchDayEntries(in interval: DateInterval) async throws -> [CloudSnapshot.DayEntryPayload] {
+    private func fetchDayEntries(in interval: DateInterval, requireComplete: Bool = false) async throws -> [CloudSnapshot.DayEntryPayload] {
         let records: [CKRecord]
         do {
-            records = try await queryRecords(dayEntryQuery(in: interval))
+            records = try await queryRecords(dayEntryQuery(in: interval), requireComplete: requireComplete)
         } catch {
             if isMissingRecordTypeError(error, recordType: CloudKitReadRecordKeys.DayEntry.type.rawValue) {
                 return []
             }
             guard isLikelyQueryIndexingError(error) else { throw error }
             let fallback = try await queryRecords(
-                CKQuery(recordType: CloudKitReadRecordKeys.DayEntry.type.rawValue, predicate: NSPredicate(value: true))
+                CKQuery(recordType: CloudKitReadRecordKeys.DayEntry.type.rawValue, predicate: NSPredicate(value: true)), requireComplete: requireComplete
             )
             records = fallback.filter { record in
                 guard let date = record[CloudKitReadRecordKeys.DayEntry.date.rawValue] as? Date else {
@@ -385,7 +424,7 @@ actor CloudKitReadService {
             return []
         }
 
-        let segmentsByDayKey = try await fetchTimeSegmentsByDayKey(in: interval)
+        let segmentsByDayKey = try await fetchTimeSegmentsByDayKey(in: interval, requireComplete: requireComplete)
 
         var latestByUTCDayKey: [String: CloudSnapshot.DayEntryPayload] = [:]
 
@@ -488,7 +527,7 @@ actor CloudKitReadService {
         return query
     }
 
-    private func fetchTimeSegmentsByDayKey(in interval: DateInterval) async throws -> [String: [SegmentPayload]] {
+    private func fetchTimeSegmentsByDayKey(in interval: DateInterval, requireComplete: Bool = false) async throws -> [String: [SegmentPayload]] {
         let recordTypes = [
             CloudKitReadRecordKeys.TimeSegment.type.rawValue,
             Self.legacyTimeSegmentRecordType
@@ -500,14 +539,14 @@ actor CloudKitReadService {
         for recordType in recordTypes where seenRecordTypes.insert(recordType).inserted {
             let query = timeSegmentQuery(recordType: recordType, in: interval)
             do {
-                records.append(contentsOf: try await queryRecords(query))
+                records.append(contentsOf: try await queryRecords(query, requireComplete: requireComplete))
             } catch {
                 if isMissingRecordTypeError(error, recordType: recordType) {
                     continue
                 }
                 if isLikelyQueryIndexingError(error) {
                     let fallback = try await queryRecords(
-                        CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
+                        CKQuery(recordType: recordType, predicate: NSPredicate(value: true)), requireComplete: requireComplete
                     )
                     records.append(contentsOf: fallback.filter { record in
                         guard let start = record[CloudKitReadRecordKeys.TimeSegment.start.rawValue] as? Date else {
@@ -800,16 +839,26 @@ actor CloudKitReadService {
         let holidayFixedSeconds = (record[CloudKitReadRecordKeys.Settings.holidayFixedSeconds.rawValue] as? NSNumber)?.intValue
         let scheduledWorkdaysCount = min(max((record[CloudKitReadRecordKeys.Settings.scheduledWorkdaysCount.rawValue] as? NSNumber)?.intValue ?? 5, 1), 7)
         let themeAccent = ThemeAccent(rawValue: record[CloudKitReadRecordKeys.Settings.themeAccent.rawValue] as? String ?? "") ?? .blue
-        let workCategoryColor = (record[CloudKitReadRecordKeys.Settings.workCategoryColor.rawValue] as? String)
-            .flatMap(ShiftCategoryColor.init(rawValue:))
-        let manualCategoryColor = (record[CloudKitReadRecordKeys.Settings.manualCategoryColor.rawValue] as? String)
-            .flatMap(ShiftCategoryColor.init(rawValue:))
-        let vacationCategoryColor = (record[CloudKitReadRecordKeys.Settings.vacationCategoryColor.rawValue] as? String)
-            .flatMap(ShiftCategoryColor.init(rawValue:))
-        let holidayCategoryColor = (record[CloudKitReadRecordKeys.Settings.holidayCategoryColor.rawValue] as? String)
-            .flatMap(ShiftCategoryColor.init(rawValue:))
-        let sickCategoryColor = (record[CloudKitReadRecordKeys.Settings.sickCategoryColor.rawValue] as? String)
-            .flatMap(ShiftCategoryColor.init(rawValue:))
+        let workCategoryColor = cloudShiftCategoryColor(
+            from: record[CloudKitReadRecordKeys.Settings.workCategoryColor.rawValue],
+            ubiquitousKey: UbiquitousAppearanceKey.work
+        )
+        let manualCategoryColor = cloudShiftCategoryColor(
+            from: record[CloudKitReadRecordKeys.Settings.manualCategoryColor.rawValue],
+            ubiquitousKey: UbiquitousAppearanceKey.manual
+        )
+        let vacationCategoryColor = cloudShiftCategoryColor(
+            from: record[CloudKitReadRecordKeys.Settings.vacationCategoryColor.rawValue],
+            ubiquitousKey: UbiquitousAppearanceKey.vacation
+        )
+        let holidayCategoryColor = cloudShiftCategoryColor(
+            from: record[CloudKitReadRecordKeys.Settings.holidayCategoryColor.rawValue],
+            ubiquitousKey: UbiquitousAppearanceKey.holiday
+        )
+        let sickCategoryColor = cloudShiftCategoryColor(
+            from: record[CloudKitReadRecordKeys.Settings.sickCategoryColor.rawValue],
+            ubiquitousKey: UbiquitousAppearanceKey.sick
+        )
         let calendarCellDisplayMode = CalendarCellDisplayMode(rawValue: record[CloudKitReadRecordKeys.Settings.calendarCellDisplayMode.rawValue] as? String ?? "")
         let calendarHoursBreakMode = CalendarHoursBreakMode(rawValue: record[CloudKitReadRecordKeys.Settings.calendarHoursBreakMode.rawValue] as? String ?? "")
         let showCalendarWeekNumbers = (record[CloudKitReadRecordKeys.Settings.showCalendarWeekNumbers.rawValue] as? NSNumber)?.boolValue
@@ -863,5 +912,20 @@ actor CloudKitReadService {
             netMonthlyAllowanceEuro: netMonthlyAllowanceEuro,
             netBonusesCSV: netBonusesCSV
         )
+    }
+
+    private func cloudShiftCategoryColor(
+        from value: CKRecordValueProtocol?,
+        ubiquitousKey: String
+    ) -> ShiftCategoryColor? {
+        if let rawValue = value as? String,
+           let color = ShiftCategoryColor(rawValue: rawValue) {
+            return color
+        }
+
+        let store = NSUbiquitousKeyValueStore.default
+        store.synchronize()
+        guard let rawValue = store.string(forKey: ubiquitousKey) else { return nil }
+        return ShiftCategoryColor(rawValue: rawValue)
     }
 }

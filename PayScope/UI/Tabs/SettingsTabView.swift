@@ -22,48 +22,15 @@ private enum SettingsRoute: Hashable {
     case appleCalendar
 }
 
-private struct SettingsSearchItem: Identifiable {
-    let route: SettingsRoute
-    let title: String
-    let subtitle: String
-    let systemImage: String
-    let keywords: [String]
-
-    var id: SettingsRoute { route }
-
-    func matches(_ searchText: String) -> Bool {
-        let queryTokens = Self.normalized(searchText)
-            .split(separator: " ")
-            .map(String.init)
-
-        guard !queryTokens.isEmpty else { return false }
-
-        let searchableText = Self.normalized(
-            ([title, subtitle] + keywords).joined(separator: " ")
-        )
-
-        return queryTokens.allSatisfy { searchableText.contains($0) }
-    }
-
-    private static func normalized(_ value: String) -> String {
-        value
-            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "de_DE"))
-            .lowercased()
-    }
-}
-
 struct SettingsTabView: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var cloudKitService: CloudKitService
     @ObservedObject private var appleCalendarSync = AppleCalendarSyncService.shared
     @State private var settings: Settings
-    @State private var isAdvancedSettingsExpanded = false
     @State private var showResetConfirmation = false
     @State private var showResetResultAlert = false
     @State private var resetResultMessage = ""
-    @State private var searchText = ""
     @State private var resetWarningFeedbackTrigger = 0
-    @FocusState private var isSearchFocused: Bool
 
     init(settings: Settings) {
         _settings = State(initialValue: settings)
@@ -72,15 +39,13 @@ struct SettingsTabView: View {
     var body: some View {
         NavigationStack {
             Form {
-                settingsSearchResultsSection
                 basicSettingsSections
-                dataAndAppSettingsSection
+                PushSettingsView()
                 advancedSettingsSection
+                dataAndAppSettingsSection
             }
+            .formStyle(.grouped)
             .navigationTitle("Einstellungen")
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                settingsBottomSearchBar
-            }
             .navigationDestination(for: SettingsRoute.self) { route in
                 settingsDestination(for: route)
             }
@@ -103,73 +68,9 @@ struct SettingsTabView: View {
                 Text(resetResultMessage)
             }
         }
-    }
-
-    private var settingsBottomSearchBar: some View {
-        let shape = Capsule(style: .continuous)
-
-        return HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(.subheadline, design: .rounded).weight(.bold))
-                .foregroundStyle(settings.themeAccent.color)
-
-            TextField("Suchen", text: $searchText)
-                .focused($isSearchFocused)
-                .textInputAutocapitalization(.never)
-                .disableAutocorrection(true)
-                .submitLabel(.search)
-                .font(.system(.subheadline, design: .rounded).weight(.semibold))
-
-            if !searchText.isEmpty {
-                Button {
-                    searchText = ""
-                    isSearchFocused = false
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(.subheadline, design: .rounded).weight(.bold))
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Suche löschen")
-            }
-        }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 9)
-        .payScopePureGlassSurface(
-            accent: settings.themeAccent.color,
-            in: shape,
-            tintOpacity: 0.075,
-            shadowOpacity: 0.1,
-            isInteractive: true
-        )
-        .padding(.horizontal, 14)
-        .padding(.bottom, 10)
-        .frame(maxWidth: .infinity)
-    }
-
-    @ViewBuilder
-    private var settingsSearchResultsSection: some View {
-        let trimmedSearchText = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        if !trimmedSearchText.isEmpty {
-            let results = settingsSearchItems.filter { $0.matches(trimmedSearchText) }
-
-            Section("Treffer") {
-                if results.isEmpty {
-                    Label("Keine passenden Einstellungen", systemImage: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(results) { item in
-                        settingsNavigationLink(
-                            route: item.route,
-                            title: item.title,
-                            subtitle: item.subtitle,
-                            systemImage: item.systemImage
-                        )
-                    }
-                }
-            }
-        }
+        .toggleStyle(SwitchToggleStyle(tint: settings.themeAccent == .monochrome
+            ? Color(white: 0.45)
+            : settings.themeAccent.color))
     }
 
     private func settingsNavigationLink(
@@ -219,109 +120,6 @@ struct SettingsTabView: View {
         case .appleCalendar:
             AppleCalendarSettingsView(settings: settings)
         }
-    }
-
-    private var settingsSearchItems: [SettingsSearchItem] {
-        [
-            SettingsSearchItem(
-                route: .pay,
-                title: "Vergütung",
-                subtitle: "Abrechnungsmodell und Gehaltswert einstellen",
-                systemImage: "eurosign.circle",
-                keywords: ["Lohn", "Gehalt", "Stundenlohn", "Monatslohn", "Brutto", "Abrechnung"]
-            ),
-            SettingsSearchItem(
-                route: .netDefaults,
-                title: "Netto",
-                subtitle: "Steuern, Abgaben, Freibetrag und Zuschläge hinterlegen",
-                systemImage: "percent",
-                keywords: ["Lohnsteuer", "Rente", "Rentenversicherung", "Abgaben", "Bonus", "Zuschläge"]
-            ),
-            SettingsSearchItem(
-                route: .tips,
-                title: "Trinkgeld",
-                subtitle: tipsSettingsSubtitle,
-                systemImage: "eurosign.circle",
-                keywords: ["Tips", "Monatsbetrag", "Button", "Betrag"]
-            ),
-            SettingsSearchItem(
-                route: .workweek,
-                title: "Arbeitswoche",
-                subtitle: "Arbeitstage pro Woche festlegen",
-                systemImage: "calendar.badge.clock",
-                keywords: ["Wochentage", "Arbeitstage", "Woche"]
-            ),
-            SettingsSearchItem(
-                route: .weeklyTarget,
-                title: "Wochenstunden",
-                subtitle: "Sollstunden pro Woche hinterlegen",
-                systemImage: "clock",
-                keywords: ["Soll", "Ziel", "Stunden", "Wochenziel"]
-            ),
-            SettingsSearchItem(
-                route: .appearance,
-                title: "Erscheinungsbild",
-                subtitle: "Akzentfarbe der App auswählen",
-                systemImage: "paintpalette",
-                keywords: ["Farbe", "Design", "Theme", "Akzent"]
-            ),
-            SettingsSearchItem(
-                route: .calendar,
-                title: "Kalender",
-                subtitle: "Kalenderzellen und Wocheninfos anpassen",
-                systemImage: "rectangle.3.group",
-                keywords: ["Zellen", "Wochenstunden", "Wochenverdienst", "Kalenderwochen", "Anzeige"]
-            ),
-            SettingsSearchItem(
-                route: .export,
-                title: "Export",
-                subtitle: "Monatsdaten als CSV, Text oder PDF teilen",
-                systemImage: "square.and.arrow.up",
-                keywords: ["CSV", "PDF", "Teilen", "Import", "Datei", "Monat"]
-            ),
-            SettingsSearchItem(
-                route: .appInfo,
-                title: "Info & Entwickler",
-                subtitle: "App-Version und Entwicklerangaben ansehen",
-                systemImage: "info.circle",
-                keywords: ["Version", "Entwickler", "Impressum", "Kontakt"]
-            ),
-            SettingsSearchItem(
-                route: .rules,
-                title: "Berechnungsregeln",
-                subtitle: "Pausen, Gutschriften und Referenzlogik konfigurieren",
-                systemImage: "slider.horizontal.3",
-                keywords: ["Pause", "Pausen", "Urlaub", "Feiertag", "Krank", "13 Wochen", "Historie", "Aushilfe", "Stundenkonto"]
-            ),
-            SettingsSearchItem(
-                route: .shiftShortcuts,
-                title: "Schichtvorlagen",
-                subtitle: "Namen und Zeiten für schnelle Schichten bearbeiten",
-                systemImage: "clock.badge",
-                keywords: ["Vorlagen", "Shortcut", "Shortcuts", "Start", "Ende", "Schnell"]
-            ),
-            SettingsSearchItem(
-                route: .widgetsLiveActivity,
-                title: "Widgets und Live Activity",
-                subtitle: "Lock-Screen-Widgets, Live Activity und Aktualisierung",
-                systemImage: "rectangle.inset.filled.and.person.filled",
-                keywords: ["Widget", "Widgets", "Live Activity", "Dynamic Island", "Lock Screen", "Aktualisieren"]
-            ),
-            SettingsSearchItem(
-                route: .holidays,
-                title: "Feiertage",
-                subtitle: "Region, Import und automatische Markierung einstellen",
-                systemImage: "flag",
-                keywords: ["Feiertag", "Feiertage", "Region", "Bundesland", "Import", "Markierung"]
-            ),
-            SettingsSearchItem(
-                route: .appleCalendar,
-                title: "Apple Kalender",
-                subtitle: appleCalendarSubtitle,
-                systemImage: "calendar.badge.plus",
-                keywords: ["Kalender", "Apple", "Export", "Synchronisieren", "Event", "Termin"]
-            )
-        ]
     }
 
     @ViewBuilder
@@ -394,8 +192,7 @@ struct SettingsTabView: View {
 
     @ViewBuilder
     private var advancedSettingsSection: some View {
-        Section {
-            DisclosureGroup("Erweitert", isExpanded: $isAdvancedSettingsExpanded) {
+        Section("Weitere Einstellungen") {
                 settingsNavigationLink(
                     route: .rules,
                     title: "Berechnungsregeln",
@@ -431,10 +228,11 @@ struct SettingsTabView: View {
                     systemImage: "calendar.badge.plus"
                 )
 
-                Button("App zurücksetzen", role: .destructive) {
-                    resetWarningFeedbackTrigger += 1
-                    showResetConfirmation = true
-                }
+        }
+        Section {
+            Button("App zurücksetzen", role: .destructive) {
+                resetWarningFeedbackTrigger += 1
+                showResetConfirmation = true
             }
         }
     }
@@ -845,6 +643,7 @@ private struct NetDefaultsSettingsView: View {
 }
 
 private struct TipsSettingsView: View {
+    @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var cloudKitService: CloudKitService
     @Binding var settings: Settings
 
@@ -868,7 +667,8 @@ private struct TipsSettingsView: View {
         Binding(
             get: { settings.effectiveShowTipsButton },
             set: {
-                settings.showTipsButton = $0
+                cloudKitService.selectTipsPreference($0, settings: settings)
+                try? modelContext.save()
                 Task { try? await cloudKitService.saveSettings(settings) }
             }
         )
@@ -878,7 +678,8 @@ private struct TipsSettingsView: View {
         Binding(
             get: { settings.effectiveShowTipsButtonAmount },
             set: {
-                settings.showTipsButtonAmount = $0
+                cloudKitService.selectTipsPreference($0, amount: true, settings: settings)
+                try? modelContext.save()
                 Task { try? await cloudKitService.saveSettings(settings) }
             }
         )
@@ -1203,11 +1004,7 @@ private struct AppearanceSettingsView: View {
                             Button {
                                 settings.themeAccent = accent
                             } label: {
-                                HStack(spacing: 8) {
-                                    PayScopeAccentSwatch(accent: accent, size: 10)
-                                    Text(accent.label)
-                                        .foregroundStyle(accent.color)
-                                }
+                                PayScopeAccentMenuLabel(accent: accent)
                             }
                         }
                     } label: {
@@ -1245,7 +1042,7 @@ private struct AppearanceSettingsView: View {
                                 selectedColor: settings.categoryColorSelection(for: type),
                                 accent: settings.themeAccent.color
                             ) { color in
-                                settings.setCategoryColor(color, for: type)
+                                cloudKitService.selectCategoryColor(color, for: type, settings: settings)
                                 selectedCategoryForPalette = nil
                                 Task { try? await cloudKitService.saveSettings(settings) }
                             }
@@ -1379,14 +1176,6 @@ private struct CalendarSettingsView: View {
     var body: some View {
         Form {
             Section(
-                header: Text("Kalenderdarstellung"),
-                footer: Text("Die Zellansicht wird direkt im Kalender-Menü geändert.")) {
-                    Toggle("Kalenderwochen", isOn: showCalendarWeekNumbersBinding)
-                    Toggle("Wochenstunden", isOn: showCalendarWeekHoursBinding)
-                    Toggle("Wochenverdienst", isOn: showCalendarWeekPayBinding)
-                }
-            
-            Section(
                 header: Text("Monatsinformationen"),
                 footer: Text(calendarSummaryDisplayModeFooter)
         )
@@ -1423,35 +1212,7 @@ private struct CalendarSettingsView: View {
         )
     }
 
-    private var showCalendarWeekNumbersBinding: Binding<Bool> {
-        Binding(
-            get: { settings.effectiveShowCalendarWeekNumbers },
-            set: {
-                settings.showCalendarWeekNumbers = $0
-                Task { try? await cloudKitService.saveSettings(settings) }
-            }
-        )
-    }
 
-    private var showCalendarWeekHoursBinding: Binding<Bool> {
-        Binding(
-            get: { settings.effectiveShowCalendarWeekHours },
-            set: {
-                settings.showCalendarWeekHours = $0
-                Task { try? await cloudKitService.saveSettings(settings) }
-            }
-        )
-    }
-
-    private var showCalendarWeekPayBinding: Binding<Bool> {
-        Binding(
-            get: { settings.effectiveShowCalendarWeekPay },
-            set: {
-                settings.showCalendarWeekPay = $0
-                Task { try? await cloudKitService.saveSettings(settings) }
-            }
-        )
-    }
 }
 
 private struct WidgetLiveActivitySettingsView: View {
@@ -1502,11 +1263,7 @@ private struct WidgetLiveActivitySettingsView: View {
                                 settings.themeAccent = accent
                                 saveAndRefreshWidgets()
                             } label: {
-                                HStack(spacing: 8) {
-                                    PayScopeAccentSwatch(accent: accent, size: 10)
-                                    Text(accent.label)
-                                        .foregroundStyle(accent.color)
-                                }
+                                PayScopeAccentMenuLabel(accent: accent)
                             }
                         }
                     } label: {
@@ -1848,6 +1605,10 @@ private struct HolidayImportSettingsView: View {
 
     private let holidayImporter = HolidayImportService()
 
+    private var selectedDayColor: Color {
+        settings.themeAccent == .monochrome ? Color(white: 0.45) : settings.themeAccent.color
+    }
+
     var body: some View {
         Form {
             Section(header: Text("Region & Import"),footer: Text("Importierte Feiertage werden als Kalendereinträge in iCloud gespeichert.")) {
@@ -1907,12 +1668,12 @@ private struct HolidayImportSettingsView: View {
                                 .foregroundStyle(isSelected ? .white : .primary)
                                 .background(
                                     Circle()
-                                        .fill(isSelected ? settings.themeAccent.color : Color(.tertiarySystemFill))
+                                        .fill(isSelected ? selectedDayColor : Color(.tertiarySystemFill))
                                 )
                                 .overlay(
                                     Circle()
                                         .stroke(
-                                            isSelected ? settings.themeAccent.color.opacity(0.3) : Color.secondary.opacity(0.32),
+                                            isSelected ? selectedDayColor.opacity(0.3) : Color.secondary.opacity(0.32),
                                             lineWidth: 1
                                         )
                                 )
@@ -3215,24 +2976,27 @@ private struct SettingsMenuRow: View {
     let subtitle: String
     let systemImage: String
 
-    private var normalizedSubtitle: String {
-        subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
+    private var iconColor: Color {
+        switch systemImage {
+        case "eurosign.circle", "percent": .green
+        case "calendar.badge.clock", "calendar.badge.plus", "flag": .red
+        case "clock", "clock.badge": .orange
+        case "paintpalette": .purple
+        case "rectangle.3.group": .blue
+        default: .gray
+        }
     }
 
     var body: some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
-                .foregroundStyle(.secondary)
-                .frame(width: 18)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(iconColor, in: RoundedRectangle(cornerRadius: 7))
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                if !normalizedSubtitle.isEmpty {
-                    Text(normalizedSubtitle)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            Text(title)
+                .foregroundStyle(.primary)
         }
     }
 }

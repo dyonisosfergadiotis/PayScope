@@ -7,7 +7,6 @@ struct MenuBarIconView: View {
     @State private var now = Date()
 
     private let clockTimer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
-    private let snapshotReloadTimer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     private static let nextWorkStartFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "de_DE")
@@ -44,10 +43,6 @@ struct MenuBarIconView: View {
         .onReceive(clockTimer) { referenceDate in
             now = referenceDate
         }
-        .onReceive(snapshotReloadTimer) { _ in
-            print("PayScopeMac MenuBarIconView: periodic cache reload")
-            reloadSnapshot()
-        }
         .onReceive(NotificationCenter.default.publisher(for: .menuBarSnapshotDidReload)) { _ in
             print("PayScopeMac MenuBarIconView: received cloud reload notification")
             reloadSnapshot()
@@ -59,6 +54,8 @@ struct MenuBarIconView: View {
             return nil
         }
         let calendar = Calendar.current
+        let entriesByDate = entriesLookup(from: snapshot.dayEntries, calendar: calendar)
+        let todayKey = referenceDate.localDayKey(calendar: calendar)
 
         if let active = activeShiftEntry(in: snapshot.dayEntries, at: referenceDate) {
             return MenuBarIndicator(
@@ -67,20 +64,29 @@ struct MenuBarIconView: View {
             )
         }
 
-        guard let next = snapshot.dayEntries
-            .filter({ $0.type == .work || $0.type == .manual })
-            .filter({ entry in
-                guard let start = entry.shiftStart, let end = entry.shiftEnd else { return false }
-                return end > start && start > referenceDate
-            })
-            .min(by: { ($0.shiftStart ?? .distantFuture) < ($1.shiftStart ?? .distantFuture) }),
-              let start = next.shiftStart else {
-            return nil
+        if let today = entriesByDate[todayKey] {
+            switch today.type {
+            case .work:
+                if let end = activeShiftEnd(for: today, at: referenceDate) {
+                    return MenuBarIndicator(
+                        icon: today.type.icon,
+                        text: countdownText(until: end, referenceDate: referenceDate)
+                    )
+                }
+            case .vacation, .holiday, .sick:
+                return MenuBarIndicator(
+                    icon: today.type.icon,
+                    text: today.type.label
+                )
+            case .manual:
+                break
+            }
         }
 
-        return MenuBarIndicator(
-            icon: next.type.icon,
-            text: nextWorkStartText(for: start, referenceDate: referenceDate, calendar: calendar)
+        return nextEntryIndicator(
+            after: referenceDate,
+            entries: snapshot.dayEntries,
+            calendar: calendar
         )
     }
 
@@ -112,7 +118,7 @@ struct MenuBarIconView: View {
     ) -> CloudSnapshot.DayEntryPayload? {
         entries
             .filter { entry in
-                guard entry.type == .work || entry.type == .manual else { return false }
+                guard entry.type == .work else { return false }
                 guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start else { return false }
                 return referenceDate >= start && referenceDate < end
             }
@@ -337,13 +343,11 @@ struct MenuBarIconView: View {
     private func nextEntryIndicator(
         after referenceDate: Date,
         entries: [CloudSnapshot.DayEntryPayload],
-        entriesByDate: [String: CloudSnapshot.DayEntryPayload],
-        settings: Settings,
         calendar: Calendar
     ) -> MenuBarIndicator? {
         let candidate = entries.compactMap { entry -> NextEntryCandidate? in
             switch entry.type {
-            case .work, .manual:
+            case .work:
                 guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start, start > referenceDate else {
                     return nil
                 }
@@ -352,37 +356,42 @@ struct MenuBarIconView: View {
                 let dayStart = entry.date.startOfDayLocal(calendar: calendar)
                 guard dayStart > referenceDate else { return nil }
                 return NextEntryCandidate(entry: entry, startDate: dayStart)
+            case .manual:
+                return nil
             }
         }
         .min(by: { $0.startDate < $1.startDate })
 
         guard let candidate else { return nil }
 
-        if candidate.entry.type == .work || candidate.entry.type == .manual {
+        if candidate.entry.type == .work {
             return MenuBarIndicator(
                 icon: candidate.entry.type.icon,
                 text: nextWorkStartText(for: candidate.startDate, referenceDate: referenceDate, calendar: calendar)
             )
         }
 
-        let seconds = daySeconds(
-            for: candidate.entry,
-            entriesByDate: entriesByDate,
-            settings: settings,
-            calendar: calendar
-        )
         return MenuBarIndicator(
             icon: candidate.entry.type.icon,
-            text: Formatters.hhmmString(seconds: seconds)
+            text: candidate.entry.type.label
         )
     }
 
     private func nextWorkStartText(for startDate: Date, referenceDate: Date, calendar: Calendar) -> String {
+        if calendar.isDate(startDate, inSameDayAs: referenceDate) {
+            return Self.nextWorkStartTimeFormatter.string(from: startDate)
+        }
+
         let todayStart = referenceDate.startOfDayLocal(calendar: calendar)
         if
             let tomorrowStart = calendar.date(byAdding: .day, value: 1, to: todayStart),
             calendar.isDate(startDate, inSameDayAs: tomorrowStart)
         {
+            let startTime = calendar.component(.hour, from: startDate) * 60 + calendar.component(.minute, from: startDate)
+            let currentTime = calendar.component(.hour, from: referenceDate) * 60 + calendar.component(.minute, from: referenceDate)
+            if startTime < currentTime {
+                return Self.nextWorkStartTimeFormatter.string(from: startDate)
+            }
             return "Morgen - \(Self.nextWorkStartTimeFormatter.string(from: startDate))"
         }
 

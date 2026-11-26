@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		E51111111111111111112001 /* LocalShiftBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111112000 /* LocalShiftBridge.swift */; };
+		E51111111111111111111001 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
+		E51111111111111111111002 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
+		E51111111111111111111003 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
+		E51111111111111111111004 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
 		E539C2C42FB4A8D600E09AE4 /* Notelet in Frameworks */ = {isa = PBXBuildFile; productRef = E539C2C32FB4A8D600E09AE4 /* Notelet */; };
 		E580ADFE2FB1E88C0005C14B /* FabBar in Frameworks */ = {isa = PBXBuildFile; productRef = E580ADFD2FB1E88C0005C14B /* FabBar */; };
 		E5ABAA5D2F458AC000031FB6 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E5ABAA5C2F458AC000031FB6 /* WidgetKit.framework */; };
@@ -112,6 +117,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		E51111111111111111112000 /* LocalShiftBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalShiftBridge.swift; sourceTree = "<group>"; };
+		E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/PayScopeChangeSync.swift; sourceTree = SOURCE_ROOT; };
 		E5ABA9C22F44731100031FB6 /* PayScope.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PayScope.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E5ABAA5A2F458AC000031FB6 /* PayScope WidgetsExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "PayScope WidgetsExtension.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E5ABAA5C2F458AC000031FB6 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
@@ -262,6 +269,7 @@
 		E5ABA9B92F44731100031FB6 = {
 			isa = PBXGroup;
 			children = (
+				E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */,
 				E5ABAEA52F4DAAAF00031FB6 /* PayScope WidgetsExtension.entitlements */,
 				E5F142C42FCC646C00D7043B /* PayScope for Mac */,
 				E5ABA9C42F44731100031FB6 /* PayScope */,
@@ -342,6 +350,7 @@
 				E5F142C12FCC646C00D7043B /* PayScope for Mac.entitlements */,
 				E5F142C22FCC646C00D7043B /* PayScope_for_MacApp.swift */,
 				E5F142C32FCC646C00D7043B /* Persistence.swift */,
+				E51111111111111111112000 /* LocalShiftBridge.swift */,
 			);
 			path = "PayScope for Mac";
 			sourceTree = "<group>";
@@ -628,6 +637,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E51111111111111111111001 /* Shared/PayScopeChangeSync.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -645,6 +655,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E51111111111111111111002 /* Shared/PayScopeChangeSync.swift in Sources */,
 				E5F142C72FCC646C00D7043B /* ContentView.swift in Sources */,
 				E5F142C82FCC646C00D7043B /* MenuBarIconView.swift in Sources */,
 				E5F142C92FCC646C00D7043B /* Item.swift in Sources */,
@@ -652,6 +663,7 @@
 				E5F142CB2FCC646C00D7043B /* CloudKitReadService.swift in Sources */,
 				E5F142CC2FCC646C00D7043B /* PayScope_for_MacApp.swift in Sources */,
 				E5F142CD2FCC646C00D7043B /* Persistence.swift in Sources */,
+				E51111111111111111112001 /* LocalShiftBridge.swift in Sources */,
 				E5F142CE2FCC646C00D7043B /* CalendarMonthView.swift in Sources */,
 				E5F142CF2FCC646C00D7043B /* Models.swift in Sources */,
 				E5F142D02FCC646C00D7043B /* Formatters.swift in Sources */,
@@ -670,6 +682,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E51111111111111111111003 /* Shared/PayScopeChangeSync.swift in Sources */,
 				E5EC73792FEC100000E600E4 /* ContentView.swift in Sources */,
 				E5EC737A2FEC100000E600E4 /* PayScope_AWApp.swift in Sources */,
 				E5EC73752FEC100000E600E4 /* WatchShiftSnapshot.swift in Sources */,
@@ -688,6 +701,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				E51111111111111111111004 /* Shared/PayScopeChangeSync.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -851,6 +865,7 @@
 				DEVELOPMENT_TEAM = 8W4U9DBYVS;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "PayScope-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = PayScope;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
@@ -891,6 +906,7 @@
 				DEVELOPMENT_TEAM = 8W4U9DBYVS;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "PayScope-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = PayScope;
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";

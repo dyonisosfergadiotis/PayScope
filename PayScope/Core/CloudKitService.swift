@@ -309,7 +309,16 @@ final class CloudKitService: ObservableObject {
 
     private enum SettingsWriteProfile {
         case full
+        case appearance
         case compatibility
+    }
+
+    private enum UbiquitousAppearanceKey {
+        nonisolated static let work = "payscope.appearance.shiftColor.work.v1"
+        nonisolated static let manual = "payscope.appearance.shiftColor.manual.v1"
+        nonisolated static let vacation = "payscope.appearance.shiftColor.vacation.v1"
+        nonisolated static let holiday = "payscope.appearance.shiftColor.holiday.v1"
+        nonisolated static let sick = "payscope.appearance.shiftColor.sick.v1"
     }
 
     private func shouldRetrySettingsSaveInCompatibilityMode(_ error: Error) -> Bool {
@@ -586,6 +595,29 @@ final class CloudKitService: ObservableObject {
     }
 
     // MARK: - Delete Operations
+
+    /// A full-fetch merge cannot represent a deletion. Apply confirmed remote
+    /// deletions to the cache before the normal refresh, preserving newer edits.
+    func applyRemoteDeletion(_ userInfo: [AnyHashable: Any]) async {
+        guard let notification = CKNotification(fromRemoteNotificationDictionary: userInfo) as? CKQueryNotification,
+              notification.queryNotificationReason == .recordDeleted,
+              let recordID = notification.recordID,
+              recordID.recordName.hasPrefix("day-") else { return }
+        let store = LocalDayEntryStore.shared
+        guard let cached = store.loadAll().first(where: {
+            dayEntryRecordID(for: $0.date) == recordID
+        }) else { return }
+        let modifiedAt = cached.updatedAt
+        do {
+            // Ignore delayed deletion notifications when the day was recreated.
+            if try await recordIfExists(recordID) != nil { return }
+            guard let current = store.load(on: cached.date),
+                  current.updatedAt == modifiedAt else { return }
+            store.delete(on: cached.date, markTombstone: false)
+        } catch {
+            Self.logger.error("Remote deletion verification failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
 
     func deleteDayEntry(_ dayEntry: DayEntry) async throws {
         try await deleteDayEntry(on: dayEntry.date)
@@ -891,6 +923,7 @@ final class CloudKitService: ObservableObject {
     }
 
     func fetchSettingsSingleton() async throws -> Settings? {
+        await PayScopePushService.shared.fetchPreferences()
         do {
             if let record = try? await privateDatabase.record(for: Self.settingsSingletonRecordID),
                let mapped = convertToSettings(from: record) {
@@ -930,6 +963,7 @@ final class CloudKitService: ObservableObject {
         }
     }
 
+    @MainActor
     private func buildSettingsRecord(
         from settings: Settings,
         saveDate: Date,
@@ -942,6 +976,8 @@ final class CloudKitService: ObservableObject {
         } else {
             record = CKRecord(recordType: CloudKitRecordKeys.Settings.type.rawValue, recordID: recordID)
         }
+        applyPendingCategoryColors(to: settings)
+        applyPendingTipsPreferences(to: settings)
         applySettingsFields(to: record, from: settings, saveDate: saveDate, profile: profile)
         return record
     }
@@ -952,6 +988,7 @@ final class CloudKitService: ObservableObject {
         saveDate: Date,
         profile: SettingsWriteProfile
     ) {
+        let includeAppearanceFields = profile != .compatibility
         let includeExtendedFields = profile == .full
 
         record[CloudKitRecordKeys.Settings.settingsKey.rawValue] = "singleton"
@@ -1005,6 +1042,18 @@ final class CloudKitService: ObservableObject {
             record[CloudKitRecordKeys.Settings.calendarHoursBreakMode.rawValue] = calendarHoursBreakMode.rawValue
         } else {
             record[CloudKitRecordKeys.Settings.calendarHoursBreakMode.rawValue] = nil
+        }
+
+        if includeAppearanceFields {
+            if let workCategoryColor = settings.effectiveWorkCategoryColor {
+                record[CloudKitRecordKeys.Settings.workCategoryColor.rawValue] = workCategoryColor.rawValue
+            } else {
+                record[CloudKitRecordKeys.Settings.workCategoryColor.rawValue] = nil
+            }
+            record[CloudKitRecordKeys.Settings.manualCategoryColor.rawValue] = settings.effectiveManualCategoryColor.rawValue
+            record[CloudKitRecordKeys.Settings.vacationCategoryColor.rawValue] = settings.effectiveVacationCategoryColor.rawValue
+            record[CloudKitRecordKeys.Settings.holidayCategoryColor.rawValue] = settings.effectiveHolidayCategoryColor.rawValue
+            record[CloudKitRecordKeys.Settings.sickCategoryColor.rawValue] = settings.effectiveSickCategoryColor.rawValue
         }
 
         guard includeExtendedFields else { return }
@@ -1125,16 +1174,6 @@ final class CloudKitService: ObservableObject {
         } else {
             record[CloudKitRecordKeys.Settings.showTipsButtonAmount.rawValue] = nil
         }
-        if let workCategoryColor = settings.effectiveWorkCategoryColor {
-            record[CloudKitRecordKeys.Settings.workCategoryColor.rawValue] = workCategoryColor.rawValue
-        } else {
-            record[CloudKitRecordKeys.Settings.workCategoryColor.rawValue] = nil
-        }
-        record[CloudKitRecordKeys.Settings.manualCategoryColor.rawValue] = settings.effectiveManualCategoryColor.rawValue
-        record[CloudKitRecordKeys.Settings.vacationCategoryColor.rawValue] = settings.effectiveVacationCategoryColor.rawValue
-        record[CloudKitRecordKeys.Settings.holidayCategoryColor.rawValue] = settings.effectiveHolidayCategoryColor.rawValue
-        record[CloudKitRecordKeys.Settings.sickCategoryColor.rawValue] = settings.effectiveSickCategoryColor.rawValue
-
         let shortcut1 = settings.shiftShortcut1.trimmingCharacters(in: .whitespacesAndNewlines)
         let shortcut2 = settings.shiftShortcut2.trimmingCharacters(in: .whitespacesAndNewlines)
         let shortcut3 = settings.shiftShortcut3.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1150,13 +1189,120 @@ final class CloudKitService: ObservableObject {
         record[CloudKitRecordKeys.Settings.shiftShortcutName3.rawValue] = (name3?.isEmpty == false) ? name3 : nil
     }
 
+    @MainActor private var settingsSaveTask: Task<Void, Error>?
+    @MainActor private(set) var settingsWriteGeneration = 0
+    @MainActor private(set) var pendingSettingsWrites = 0
+
+    private static let pendingTipsKey = "payscope.pendingTipsPreferences.v1"
+
+    @MainActor
+    private var pendingTipsPreferences: [String: Bool] {
+        get { UserDefaults.standard.dictionary(forKey: Self.pendingTipsKey) as? [String: Bool] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.pendingTipsKey) }
+    }
+
+    @MainActor
+    var hasPendingTipsPreferences: Bool { !pendingTipsPreferences.isEmpty }
+
+    @MainActor
+    func selectTipsPreference(_ value: Bool, amount: Bool = false, settings: Settings) {
+        settingsWriteGeneration += 1
+        let field = amount ? CloudKitRecordKeys.Settings.showTipsButtonAmount : .showTipsButton
+        pendingTipsPreferences[field.rawValue] = value
+        applyPendingTipsPreferences(to: settings)
+    }
+
+    @MainActor
+    func applyPendingTipsPreferences(to settings: Settings) {
+        let pending = pendingTipsPreferences
+        if let value = pending[CloudKitRecordKeys.Settings.showTipsButton.rawValue] {
+            settings.showTipsButton = value
+        }
+        if let value = pending[CloudKitRecordKeys.Settings.showTipsButtonAmount.rawValue] {
+            settings.showTipsButtonAmount = value
+        }
+    }
+
+    @MainActor
+    private func acknowledgeTipsPreferences(in record: CKRecord) {
+        var pending = pendingTipsPreferences
+        for (field, value) in pending {
+            if let saved = record[field] as? NSNumber, saved.boolValue == value {
+                pending.removeValue(forKey: field)
+            }
+        }
+        pendingTipsPreferences = pending
+    }
+
+    private static let pendingCategoryColorsKey = "payscope.pendingCategoryColors.v1"
+
+    @MainActor
+    private var pendingCategoryColors: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: Self.pendingCategoryColorsKey) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.pendingCategoryColorsKey) }
+    }
+
+    @MainActor
+    var hasPendingCategoryColors: Bool { !pendingCategoryColors.isEmpty }
+
+    @MainActor
+    func selectCategoryColor(_ color: ShiftCategoryColor, for type: DayType, settings: Settings) {
+        // Register the edit synchronously, before a suspended cloud fetch can resume.
+        settingsWriteGeneration += 1
+        pendingCategoryColors[type.rawValue] = color.rawValue
+        settings.setCategoryColor(color, for: type)
+    }
+
+    @MainActor
+    func applyPendingCategoryColors(to settings: Settings) {
+        for (key, value) in pendingCategoryColors {
+            guard let type = DayType(rawValue: key), let color = ShiftCategoryColor(rawValue: value) else { continue }
+            settings.setCategoryColor(color, for: type)
+        }
+    }
+
+    @MainActor
+    private func acknowledgeCategoryColors(in record: CKRecord) {
+        let fields: [DayType: CloudKitRecordKeys.Settings] = [
+            .work: .workCategoryColor, .manual: .manualCategoryColor,
+            .vacation: .vacationCategoryColor, .holiday: .holidayCategoryColor, .sick: .sickCategoryColor
+        ]
+        var pending = pendingCategoryColors
+        for (type, field) in fields {
+            // An older completed write must not acknowledge a newer selection.
+            if let value = pending[type.rawValue], record[field.rawValue] as? String == value {
+                pending.removeValue(forKey: type.rawValue)
+            }
+        }
+        pendingCategoryColors = pending
+    }
+
+    @MainActor
     func saveSettings(_ settings: Settings) async throws {
+        settingsWriteGeneration += 1
+        pendingSettingsWrites += 1
+        defer { pendingSettingsWrites -= 1 }
+        let previous = settingsSaveTask
+        let task = Task { @MainActor in
+            // A failed earlier write must not prevent the next explicit edit.
+            _ = try? await previous?.value
+            try await self.persistSettings(settings)
+        }
+        settingsSaveTask = task
+        try await task.value
+        publishAppearanceSettings(settings)
+    }
+
+    @MainActor
+    private func persistSettings(_ settings: Settings) async throws {
         let saveDate = Date()
         NotificationCenter.default.post(name: .settingsDidChange, object: settings)
 
         do {
             let fullRecord = await buildSettingsRecord(from: settings, saveDate: saveDate, profile: .full)
-            _ = try await privateDatabase.save(fullRecord)
+            let savedRecord = try await privateDatabase.save(fullRecord)
+            acknowledgeTipsPreferences(in: savedRecord)
+            acknowledgeCategoryColors(in: savedRecord)
             settings.updatedAt = saveDate
             Self.logger.debug("Upserted Settings singleton")
             markSynced()
@@ -1167,20 +1313,71 @@ final class CloudKitService: ObservableObject {
             }
 
             do {
-                let compatibilityRecord = await buildSettingsRecord(
+                let appearanceRecord = await buildSettingsRecord(
                     from: settings,
                     saveDate: saveDate,
-                    profile: .compatibility
+                    profile: .appearance
                 )
-                _ = try await privateDatabase.save(compatibilityRecord)
+                let savedRecord = try await privateDatabase.save(appearanceRecord)
+                acknowledgeTipsPreferences(in: savedRecord)
+                acknowledgeCategoryColors(in: savedRecord)
                 settings.updatedAt = saveDate
-                Self.logger.warning("Settings save succeeded with compatibility profile after initial error: \(String(describing: error), privacy: .public)")
+                Self.logger.warning("Settings save succeeded with appearance profile after initial error: \(String(describing: error), privacy: .public)")
                 markSynced()
-            } catch {
-                markSyncError(error)
-                throw error
+            } catch let appearanceError {
+                // Never report success after omitting the user's category colors.
+                markSyncError(appearanceError)
+                throw appearanceError
             }
         }
+    }
+
+    func publishAppearanceSettings(_ settings: Settings, onlyIfMissing: Bool = false) {
+        let store = NSUbiquitousKeyValueStore.default
+        store.synchronize()
+
+        if let workCategoryColor = settings.effectiveWorkCategoryColor {
+            if !onlyIfMissing || store.object(forKey: UbiquitousAppearanceKey.work) == nil {
+                store.set(workCategoryColor.rawValue, forKey: UbiquitousAppearanceKey.work)
+            }
+        } else if !onlyIfMissing {
+            store.removeObject(forKey: UbiquitousAppearanceKey.work)
+        }
+        publishAppearanceValue(
+            settings.effectiveManualCategoryColor.rawValue,
+            forKey: UbiquitousAppearanceKey.manual,
+            onlyIfMissing: onlyIfMissing,
+            store: store
+        )
+        publishAppearanceValue(
+            settings.effectiveVacationCategoryColor.rawValue,
+            forKey: UbiquitousAppearanceKey.vacation,
+            onlyIfMissing: onlyIfMissing,
+            store: store
+        )
+        publishAppearanceValue(
+            settings.effectiveHolidayCategoryColor.rawValue,
+            forKey: UbiquitousAppearanceKey.holiday,
+            onlyIfMissing: onlyIfMissing,
+            store: store
+        )
+        publishAppearanceValue(
+            settings.effectiveSickCategoryColor.rawValue,
+            forKey: UbiquitousAppearanceKey.sick,
+            onlyIfMissing: onlyIfMissing,
+            store: store
+        )
+        store.synchronize()
+    }
+
+    private func publishAppearanceValue(
+        _ value: String,
+        forKey key: String,
+        onlyIfMissing: Bool,
+        store: NSUbiquitousKeyValueStore
+    ) {
+        guard !onlyIfMissing || store.object(forKey: key) == nil else { return }
+        store.set(value, forKey: key)
     }
 
     @MainActor
@@ -1200,28 +1397,6 @@ final class CloudKitService: ObservableObject {
         } catch {
             Self.logger.error("Failed to save default settings: \(String(describing: error), privacy: .public)")
             return defaults
-        }
-    }
-
-    // MARK: - Onboarding Gate Helpers
-
-    /// Returns the current settings singleton (created with defaults if missing).
-    /// Use `settings.hasCompletedOnboarding` to decide if onboarding should be shown.
-    @MainActor
-    func loadSettingsForOnboardingGate() async -> Settings {
-        await loadOrCreateSettings(defaults: Settings())
-    }
-
-    /// Marks onboarding as completed and persists the settings singleton.
-    @MainActor
-    func markOnboardingCompleted(_ settings: Settings) async {
-        let updated = settings
-        updated.hasCompletedOnboarding = true
-        do {
-            try await saveSettings(updated)
-        } catch {
-            Self.logger.error("Failed to save onboarding completion: \(String(describing: error), privacy: .public)")
-            markSyncError(error)
         }
     }
 

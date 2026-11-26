@@ -1,4 +1,5 @@
 import AppKit
+import CloudKit
 import SwiftUI
 
 private final class PayScopeFloatingPanel: NSPanel {
@@ -18,7 +19,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private var clockTimer: Timer?
-    private var cloudRefreshTimer: Timer?
     private var outsideClickMonitor: Any?
     private var latestSnapshot: CloudSnapshot?
 
@@ -40,16 +40,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         configurePanel()
         configureStatusItem()
         configureUpdates()
+        DynamicLakeExportService.shared.start()
         reloadCachedSnapshot()
+        PayScopeChangeSync.shared.installReload {
+            do {
+                let snapshot = try await CloudKitReadService.shared.fetchMenuBarSnapshot()
+                await LocalCloudSnapshotStore.shared.save(snapshot: snapshot)
+                NotificationCenter.default.post(name: .menuBarSnapshotDidReload, object: snapshot)
+                return true
+            } catch {
+                NotificationCenter.default.post(name: .menuBarSnapshotReloadFailed, object: error)
+                return false
+            }
+        }
+        Task {
+            do { try await PayScopeChangeSync.shared.ensureSubscriptions() }
+            catch { NotificationCenter.default.post(name: .menuBarSnapshotReloadFailed, object: error) }
+            await PayScopeChangeSync.shared.requestReload()
+        }
+        NSApplication.shared.registerForRemoteNotifications()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         clockTimer?.invalidate()
-        cloudRefreshTimer?.invalidate()
         if let outsideClickMonitor {
             NSEvent.removeMonitor(outsideClickMonitor)
         }
         NotificationCenter.default.removeObserver(self)
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        statusItem?.isVisible = true
+        updateStatusItem()
+        return false
+    }
+
+    private func hideMenuBarItem() {
+        guard UserDefaults.standard.bool(forKey: "dynamicLakeSharingEnabled") else { return }
+        panel.orderOut(nil)
+        statusItem?.isVisible = false
+    }
+
+    func application(_ application: NSApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Task {
+            do {
+                try await CloudKitReadService.shared.ensurePushSubscriptions()
+            } catch {
+                NotificationCenter.default.post(name: .menuBarSnapshotReloadFailed, object: error)
+            }
+        }
+    }
+
+    func application(_ application: NSApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        NotificationCenter.default.post(name: .menuBarSnapshotReloadFailed, object: error)
+    }
+
+    func application(_ application: NSApplication, didReceiveRemoteNotification userInfo: [String: Any]) {
+        guard PayScopeChangeSync.recognizes(userInfo) else { return }
+        Task { await PayScopeChangeSync.shared.requestReload() }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        Task {
+            try? await PayScopeChangeSync.shared.ensureSubscriptions()
+            await PayScopeChangeSync.shared.requestReload()
+        }
     }
 
     private func configurePanel() {
@@ -64,9 +119,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.animationBehavior = .utilityWindow
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         panel.contentView = NSHostingView(
-            rootView: ContentView { [weak self] height in
-                self?.resizePanel(to: height)
-            }
+            rootView: ContentView(
+                onPreferredHeightChange: { [weak self] height in
+                    self?.resizePanel(to: height)
+                },
+                onHideMenuBarItem: { [weak self] in
+                    self?.hideMenuBarItem()
+                }
+            )
                 .environment(\.locale, Locale(identifier: "de_DE"))
         )
     }
@@ -105,18 +165,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(clockTimer, forMode: .common)
         self.clockTimer = clockTimer
 
-        let cloudRefreshTimer = Timer(
-            timeInterval: 15,
-            repeats: true
-        ) { _ in
-            NotificationCenter.default.post(
-                name: .menuBarSnapshotReloadRequested,
-                object: nil
-            )
-        }
-        RunLoop.main.add(cloudRefreshTimer, forMode: .common)
-        self.cloudRefreshTimer = cloudRefreshTimer
-
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleSnapshotReload(_:)),
@@ -142,10 +190,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         positionPanel(relativeTo: sender)
         panel.orderFrontRegardless()
-        NotificationCenter.default.post(
-            name: .menuBarSnapshotReloadRequested,
-            object: nil
-        )
     }
 
     private func positionPanel(relativeTo button: NSStatusBarButton) {
@@ -188,6 +232,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusItem() {
         let now = Date()
+        let calendar = Calendar.current
 
         if let active = activeShift(at: now) {
             applyStatusItem(
@@ -197,10 +242,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        if let next = nextShift(after: now), let start = next.shiftStart {
+        if let specialDay = specialDay(on: now, calendar: calendar) {
+            applyStatusItem(icon: specialDay.type.icon, text: specialDay.type.label)
+            return
+        }
+
+        if let next = nextEntry(after: now, calendar: calendar) {
+            let text: String
+            if next.entry.type == .work {
+                text = nextShiftText(next.date, referenceDate: now)
+            } else {
+                text = next.entry.type.label
+            }
             applyStatusItem(
-                icon: next.type.icon,
-                text: nextShiftText(start, referenceDate: now)
+                icon: next.entry.type.icon,
+                text: text
             )
             return
         }
@@ -211,21 +267,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func activeShift(at referenceDate: Date) -> CloudSnapshot.DayEntryPayload? {
         latestSnapshot?.dayEntries
             .filter { entry in
-                guard entry.type == .work || entry.type == .manual else { return false }
+                guard entry.type == .work else { return false }
                 guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start else { return false }
                 return referenceDate >= start && referenceDate < end
             }
             .max { ($0.shiftStart ?? .distantPast) < ($1.shiftStart ?? .distantPast) }
     }
 
-    private func nextShift(after referenceDate: Date) -> CloudSnapshot.DayEntryPayload? {
-        latestSnapshot?.dayEntries
-            .filter { entry in
-                guard entry.type == .work || entry.type == .manual else { return false }
-                guard let start = entry.shiftStart, let end = entry.shiftEnd, end > start else { return false }
-                return start > referenceDate
+    private func specialDay(
+        on referenceDate: Date,
+        calendar: Calendar
+    ) -> CloudSnapshot.DayEntryPayload? {
+        latestSnapshot?.dayEntries.first { entry in
+            guard entry.type == .vacation || entry.type == .holiday || entry.type == .sick else {
+                return false
             }
-            .min { ($0.shiftStart ?? .distantFuture) < ($1.shiftStart ?? .distantFuture) }
+            return calendar.isDate(entry.date, inSameDayAs: referenceDate)
+        }
+    }
+
+    private func nextEntry(
+        after referenceDate: Date,
+        calendar: Calendar
+    ) -> (entry: CloudSnapshot.DayEntryPayload, date: Date)? {
+        latestSnapshot?.dayEntries.compactMap { entry -> (entry: CloudSnapshot.DayEntryPayload, date: Date)? in
+            switch entry.type {
+            case .work:
+                guard let start = entry.shiftStart,
+                      let end = entry.shiftEnd,
+                      end > start,
+                      start > referenceDate else {
+                    return nil
+                }
+                return (entry, start)
+            case .vacation, .holiday, .sick:
+                let dayStart = calendar.startOfDay(for: entry.date)
+                guard dayStart > referenceDate else { return nil }
+                return (entry, dayStart)
+            case .manual:
+                return nil
+            }
+        }
+        .min { $0.date < $1.date }
     }
 
     private func applyStatusItem(icon: String, text: String?) {
@@ -259,9 +342,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func nextShiftText(_ start: Date, referenceDate: Date) -> String {
         let calendar = Calendar.current
+        if calendar.isDate(start, inSameDayAs: referenceDate) {
+            return Self.nextShiftTimeFormatter.string(from: start)
+        }
+
         let today = calendar.startOfDay(for: referenceDate)
         if let tomorrow = calendar.date(byAdding: .day, value: 1, to: today),
            calendar.isDate(start, inSameDayAs: tomorrow) {
+            let startTime = calendar.component(.hour, from: start) * 60 + calendar.component(.minute, from: start)
+            let currentTime = calendar.component(.hour, from: referenceDate) * 60 + calendar.component(.minute, from: referenceDate)
+            if startTime < currentTime {
+                return Self.nextShiftTimeFormatter.string(from: start)
+            }
             return "Morgen - \(Self.nextShiftTimeFormatter.string(from: start))"
         }
         return Self.nextShiftFormatter.string(from: start)

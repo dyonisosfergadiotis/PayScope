@@ -8,6 +8,7 @@ import os
 
 @main
 struct PayScopeApp: App {
+    @UIApplicationDelegateAdaptor(PayScopePushAppDelegate.self) private var pushDelegate
     @StateObject private var cloudKitService = CloudKitService.shared
     @Environment(\.scenePhase) private var scenePhase
 
@@ -89,6 +90,7 @@ struct PayScopeApp: App {
                 .environmentObject(cloudKitService)
                 .modelContainer(Self.localModelContainer)
                 .task {
+                    PayScopePushService.shared.start()
                     await handlePendingControlCenterActionWithRetry()
                 }
                 .task(id: scenePhase) {
@@ -185,10 +187,17 @@ struct PayScope_WidgetsAttributes: ActivityAttributes {
         var themeAccentRawValue: String
         var shiftCategoryColorRawValue: String? = nil
         var isTimedShift: Bool? = true
+        var shiftDurationSeconds: Int? = nil
+        var shiftBreakSeconds: Int? = nil
         var isCompleted: Bool
         var completedPayCents: Int
         var nextShiftStart: Date?
+        var nextShiftEnd: Date? = nil
         var nextShiftDurationSeconds: Int
+        var nextShiftCategoryTitle: String? = nil
+        var nextShiftCategoryIcon: String? = nil
+        var nextShiftBreakSeconds: Int? = nil
+        var isNextShiftExpanded: Bool? = false
         var isPaused: Bool
         var pauseStartedAt: Date?
     }
@@ -196,6 +205,8 @@ struct PayScope_WidgetsAttributes: ActivityAttributes {
     var title: String
     var timelineStart: Date
     var timelineEnd: Date
+    var layoutVersion: Int? = 9
+    var serverManaged: Bool? = false
 }
 
 @MainActor
@@ -225,6 +236,14 @@ enum PayScopeLiveActivityManager {
     }
 
     static func syncAtAppLaunch(settings: Settings, entries: [DayEntry], now: Date = .now) async {
+        await syncLocally(settings: settings, entries: entries, now: now)
+        await PayScopePushService.shared.synchronize(
+            shifts: pushSchedule(settings: settings, entries: entries, now: now),
+            allowsLiveActivity: settings.effectiveShowLiveActivity
+        )
+    }
+
+    private static func syncLocally(settings: Settings, entries: [DayEntry], now: Date) async {
         persistRectangularWidgetSnapshot(settings: settings, entries: entries, now: now)
 
         guard settings.effectiveShowLiveActivity else {
@@ -358,7 +377,44 @@ enum PayScopeLiveActivityManager {
         )
     }
 
+    static func pushSchedule(settings: Settings, entries: [DayEntry], now: Date = .now) -> [[String: Any]] {
+        entries.compactMap { entry in
+            guard let shift = shiftCandidate(on: entry.date.startOfDayLocal(), entries: [entry]),
+                  shift.end > now, shift.start < now.addingTimeInterval(35 * 86400),
+                  let payload = launchPayload(settings: settings, entries: entries, now: shift.start) else { return nil }
+            let attributes = PayScope_WidgetsAttributes(title: payload.title, timelineStart: shift.start, timelineEnd: shift.end, serverManaged: true)
+            let state = PayScope_WidgetsAttributes.ContentState(
+                workedTodaySeconds: payload.workedTodaySeconds,
+                workedReferenceStart: payload.workedReferenceStart,
+                shiftCategoryIcon: payload.shiftCategoryIcon,
+                themeAccentRawValue: payload.themeAccentRawValue,
+                shiftCategoryColorRawValue: payload.shiftCategoryColorRawValue,
+                isTimedShift: payload.isTimedShift,
+                shiftDurationSeconds: payload.shiftDurationSeconds,
+                shiftBreakSeconds: payload.shiftBreakSeconds,
+                isCompleted: payload.isCompleted,
+                completedPayCents: payload.completedPayCents,
+                nextShiftStart: payload.nextShiftStart,
+                nextShiftEnd: payload.nextShiftEnd,
+                nextShiftDurationSeconds: payload.nextShiftDurationSeconds,
+                nextShiftCategoryTitle: payload.nextShiftCategoryTitle,
+                nextShiftCategoryIcon: payload.nextShiftCategoryIcon,
+                nextShiftBreakSeconds: payload.nextShiftBreakSeconds,
+                isNextShiftExpanded: false,
+                isPaused: payload.isPaused,
+                pauseStartedAt: payload.pauseStartedAt
+            )
+            let encoder = JSONEncoder()
+            guard let attributesData = try? encoder.encode(attributes), let stateData = try? encoder.encode(state),
+                  let attributesJSON = try? JSONSerialization.jsonObject(with: attributesData),
+                  let stateJSON = try? JSONSerialization.jsonObject(with: stateData) else { return nil }
+            return ["id": String(Int(shift.start.timeIntervalSince1970)), "start": shift.start.timeIntervalSince1970,
+                    "end": shift.end.timeIntervalSince1970, "attributes": attributesJSON, "state": stateJSON]
+        }
+    }
+
     private static func startOrUpdate(with payload: LaunchPayload) async {
+        let existingActivity = Activity<PayScope_WidgetsAttributes>.activities.first
         let content = ActivityContent(
             state: PayScope_WidgetsAttributes.ContentState(
                 workedTodaySeconds: payload.workedTodaySeconds,
@@ -367,10 +423,17 @@ enum PayScopeLiveActivityManager {
                 themeAccentRawValue: payload.themeAccentRawValue,
                 shiftCategoryColorRawValue: payload.shiftCategoryColorRawValue,
                 isTimedShift: payload.isTimedShift,
+                shiftDurationSeconds: payload.shiftDurationSeconds,
+                shiftBreakSeconds: payload.shiftBreakSeconds,
                 isCompleted: payload.isCompleted,
                 completedPayCents: payload.completedPayCents,
                 nextShiftStart: payload.nextShiftStart,
+                nextShiftEnd: payload.nextShiftEnd,
                 nextShiftDurationSeconds: payload.nextShiftDurationSeconds,
+                nextShiftCategoryTitle: payload.nextShiftCategoryTitle,
+                nextShiftCategoryIcon: payload.nextShiftCategoryIcon,
+                nextShiftBreakSeconds: payload.nextShiftBreakSeconds,
+                isNextShiftExpanded: existingActivity?.content.state.isNextShiftExpanded ?? false,
                 isPaused: payload.isPaused,
                 pauseStartedAt: payload.pauseStartedAt
             ),
@@ -383,15 +446,16 @@ enum PayScopeLiveActivityManager {
             timelineEnd: payload.timelineEnd
         )
 
-        if let existing = Activity<PayScope_WidgetsAttributes>.activities.first {
+        if let existing = existingActivity {
             if existing.attributes.title != attributes.title ||
                 existing.attributes.timelineStart != attributes.timelineStart ||
-                existing.attributes.timelineEnd != attributes.timelineEnd {
+                existing.attributes.timelineEnd != attributes.timelineEnd ||
+                existing.attributes.layoutVersion != attributes.layoutVersion {
                 await existing.end(nil, dismissalPolicy: .immediate)
                 _ = try? Activity.request(
                     attributes: attributes,
                     content: content,
-                    pushType: nil
+                    pushType: .token
                 )
                 return
             }
@@ -408,7 +472,7 @@ enum PayScopeLiveActivityManager {
         _ = try? Activity.request(
             attributes: attributes,
             content: content,
-            pushType: nil
+            pushType: .token
         )
     }
 
@@ -434,11 +498,10 @@ enum PayScopeLiveActivityManager {
         }
 
         let todayShift = shiftCandidate(on: dayStart, entries: entries)
-        guard let baseShift = activeShift ?? todayShift else {
+        let explicitUpcomingShift = nextShiftCandidate(after: dayStart, entries: entries)
+        guard let baseShift = activeShift ?? todayShift ?? explicitUpcomingShift else {
             return nil
         }
-
-        let explicitUpcomingShift = nextShiftCandidate(after: dayStart, entries: entries)
 
         let focusShift: ShiftCandidate
         if let activeShift {
@@ -500,10 +563,19 @@ enum PayScopeLiveActivityManager {
             themeAccentRawValue: settings.themeAccent.rawValue,
             shiftCategoryColorRawValue: shiftCategoryColorRawValue,
             isTimedShift: true,
+            shiftDurationSeconds: shiftDurationSeconds(
+                start: focusShift.start,
+                end: focusShift.end
+            ),
+            shiftBreakSeconds: max(0, focusShift.entry?.breakSeconds ?? 0),
             isCompleted: isCompleted,
             completedPayCents: completedPayCents,
             nextShiftStart: nextShift?.start,
+            nextShiftEnd: nextShift?.end,
             nextShiftDurationSeconds: nextShift?.durationSeconds ?? 0,
+            nextShiftCategoryTitle: nextShift?.categoryTitle,
+            nextShiftCategoryIcon: nextShift?.categoryIcon,
+            nextShiftBreakSeconds: nextShift?.breakSeconds,
             isPaused: pauseSession != nil,
             pauseStartedAt: pauseSession?.startedAt,
             staleDate: staleDate
@@ -541,10 +613,16 @@ enum PayScopeLiveActivityManager {
             themeAccentRawValue: settings.themeAccent.rawValue,
             shiftCategoryColorRawValue: categoryColorRawValue(for: entry.type, settings: settings),
             isTimedShift: false,
+            shiftDurationSeconds: valueSeconds,
+            shiftBreakSeconds: 0,
             isCompleted: false,
             completedPayCents: valueCents,
             nextShiftStart: nextShift?.start,
+            nextShiftEnd: nextShift?.end,
             nextShiftDurationSeconds: nextShift?.durationSeconds ?? 0,
+            nextShiftCategoryTitle: nextShift?.categoryTitle,
+            nextShiftCategoryIcon: nextShift?.categoryIcon,
+            nextShiftBreakSeconds: nextShift?.breakSeconds,
             isPaused: false,
             pauseStartedAt: nil,
             staleDate: dayEnd
@@ -647,19 +725,28 @@ enum PayScopeLiveActivityManager {
         after dayStart: Date,
         entries: [DayEntry],
         settings: Settings
-    ) -> (start: Date, durationSeconds: Int)? {
+    ) -> (
+        start: Date,
+        end: Date,
+        durationSeconds: Int,
+        categoryTitle: String,
+        categoryIcon: String,
+        breakSeconds: Int
+    )? {
         guard let candidate = nextShiftCandidate(after: dayStart, entries: entries) else {
             return nil
         }
 
         return (
             candidate.start,
+            candidate.end,
             shiftDurationSeconds(
-                for: candidate.entry,
                 start: candidate.start,
-                end: candidate.end,
-                calculateBreaks: settings.effectiveCalculateBreaks
-            )
+                end: candidate.end
+            ),
+            shiftTitle(for: candidate.entry?.type),
+            shiftIcon(for: candidate.entry?.type),
+            max(0, candidate.entry?.breakSeconds ?? 0)
         )
     }
 
@@ -685,15 +772,11 @@ enum PayScopeLiveActivityManager {
     }
 
     private static func shiftDurationSeconds(
-        for day: DayEntry?,
         start: Date,
-        end: Date,
-        calculateBreaks: Bool
+        end: Date
     ) -> Int {
-        let rawSeconds = max(0, Int(end.timeIntervalSince(start)))
-        guard calculateBreaks else { return rawSeconds }
-        let breakSeconds = max(0, day?.breakSeconds ?? 0)
-        return max(0, rawSeconds - breakSeconds)
+        // Live Activity duration describes the entire shift, including breaks.
+        max(0, Int(end.timeIntervalSince(start)))
     }
 
     private static func workedSeconds(
@@ -788,10 +871,16 @@ enum PayScopeLiveActivityManager {
         let themeAccentRawValue: String
         let shiftCategoryColorRawValue: String
         let isTimedShift: Bool
+        let shiftDurationSeconds: Int
+        let shiftBreakSeconds: Int
         let isCompleted: Bool
         let completedPayCents: Int
         let nextShiftStart: Date?
+        let nextShiftEnd: Date?
         let nextShiftDurationSeconds: Int
+        let nextShiftCategoryTitle: String?
+        let nextShiftCategoryIcon: String?
+        let nextShiftBreakSeconds: Int?
         let isPaused: Bool
         let pauseStartedAt: Date?
         let staleDate: Date

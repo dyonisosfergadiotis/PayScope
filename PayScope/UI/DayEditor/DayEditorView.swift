@@ -15,6 +15,7 @@ struct DayEditorView: View {
     @Bindable var settings: Settings
     var onDaySaved: ((Date, DayEntry?) -> Void)? = nil
     private let previewEntry: DayEntry?
+    private let seededComputation: ComputationResult?
     private let seededEntries: [DayEntry]
     private let seededHolidayDays: [HolidayCalendarDay]
     private let usesSeededContext: Bool
@@ -25,15 +26,18 @@ struct DayEditorView: View {
         settings: Settings,
         onDaySaved: ((Date, DayEntry?) -> Void)? = nil,
         previewEntry: DayEntry? = nil,
+        seededComputation: ComputationResult? = nil,
         seededEntries: [DayEntry] = [],
         seededHolidayDays: [HolidayCalendarDay] = [],
         usesSeededContext: Bool = false,
-        calendarPreview: AnyView? = nil
+        calendarPreview: AnyView? = nil,
+        allowsDateSelection: Bool = false
     ) {
         self.date = date
         self.settings = settings
         self.onDaySaved = onDaySaved
         self.previewEntry = previewEntry
+        self.seededComputation = seededComputation
         self.seededEntries = seededEntries.filter(\.isRealTrackedDay)
         self.seededHolidayDays = seededHolidayDays
         self.usesSeededContext = usesSeededContext || !seededEntries.isEmpty || !seededHolidayDays.isEmpty
@@ -71,6 +75,7 @@ struct DayEditorView: View {
     @State private var manualBreakOverrideMinutes: Int?
 
     @State private var isApplyingLoad = false
+    @State private var isDateEditorVisible = false
     @State private var selectedDate = Date().startOfDayLocal()
     @State private var manualWorkedSeconds: Int = 0
     @State private var creditedOverrideSeconds: Int?
@@ -148,6 +153,9 @@ struct DayEditorView: View {
             .sensoryFeedback(.selection, trigger: shortcutFeedbackTrigger)
             .sensoryFeedback(.success, trigger: saveFeedbackTrigger)
             .sensoryFeedback(.warning, trigger: deleteFeedbackTrigger)
+            .sheet(isPresented: $isDateEditorVisible) {
+                ShiftDatePickerSheet(selection: selectedDayBinding, accent: categoryAccent)
+            }
             .sheet(isPresented: isEditingShortcutBinding) {
                 shortcutEditorSheet
             }
@@ -272,10 +280,8 @@ struct DayEditorView: View {
 
     private func handleSelectedDateChange(_ newValue: Date) {
         hasUnsavedUserChanges = false
-        if usesSeededContext {
-            applyLoadedEntries(allEntriesEffective, for: newValue)
-            return
-        }
+        applyLoadedEntries(allEntriesEffective, for: newValue)
+        if usesSeededContext { return }
         Task { await load(for: newValue) }
     }
 
@@ -379,12 +385,32 @@ struct DayEditorView: View {
 
                 Spacer(minLength: 12)
 
-                Text(weekdayLabel)
-                    .font(.subheadline.weight(.semibold))
+                VStack(alignment: .trailing, spacing: 4) {
+                    Text(weekdayLabel)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                        .payScopeTextTransition(value: weekdayLabel)
+
+                    Button {
+                        isDateEditorVisible = true
+                    } label: {
+                        Label("Bearbeiten", systemImage: "pencil")
+                            .font(.caption.weight(.semibold))
+                            .padding(.vertical, 8)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(categoryAccent)
+                    .accessibilityLabel("Datum bearbeiten")
+                }
+            }
+
+            if hasExistingEntryForSelectedDate {
+                Text("Für dieses Datum ist bereits ein Eintrag vorhanden. Du bearbeitest diesen Eintrag.")
+                    .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                    .payScopeTextTransition(value: monthYearLabel)
             }
 
             categorySelectorRow
@@ -399,29 +425,68 @@ struct DayEditorView: View {
     }
 
     private var categorySelectorRow: some View {
-        HStack(spacing: 7) {
-            ForEach(DayType.allCases) { type in
-                Button {
-                    if selectedType != type {
-                        categoryFeedbackTrigger += 1
+        GeometryReader { geometry in
+            let types = DayType.allCases
+            let segmentWidth = max(1, (geometry.size.width - 8) / CGFloat(types.count))
+            let selectedIndex = types.firstIndex(of: selectedType) ?? 0
+
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(categoryAccent.opacity(0.18))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(categoryAccent.opacity(0.35), lineWidth: 1)
                     }
-                    selectedType = type
-                } label: {
-                    Image(systemName: type.icon)
-                        .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 42)
+                    .frame(width: segmentWidth, height: 42)
+                    .offset(x: 4 + CGFloat(selectedIndex) * segmentWidth)
+                    .animation(.spring(response: 0.25, dampingFraction: 0.85), value: selectedType)
+                    .allowsHitTesting(false)
+
+                HStack(spacing: 0) {
+                    ForEach(types) { type in
+                        Button {
+                            selectCategory(type)
+                        } label: {
+                            Image(systemName: type.icon)
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(categoryAccent.opacity(type == selectedType ? 1 : 0.55))
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 42)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(type.label)
+                        .accessibilityAddTraits(type == selectedType ? .isSelected : [])
+                    }
                 }
-                .buttonStyle(
-                    ShiftCategoryButtonStyle(
-                        selectedAccent: categoryAccent,
-                        categoryAccent: settings.categoryColor(for: type),
-                        isSelected: type == selectedType
-                    )
-                )
-                .accessibilityLabel(type.label)
+                .padding(4)
             }
+            .background {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(categoryAccent.opacity(0.045))
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(categoryAccent.opacity(0.12), lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                        let index = min(types.count - 1, max(0, Int(floor((value.location.x - 4) / segmentWidth))))
+                        selectCategory(types[index])
+                    }
+            )
         }
+        .frame(height: 50)
+    }
+
+    private func selectCategory(_ type: DayType) {
+        guard selectedType != type else { return }
+        categoryFeedbackTrigger += 1
+        selectedType = type
     }
 
     @ViewBuilder
@@ -447,13 +512,13 @@ struct DayEditorView: View {
                 )
 
                 VStack(spacing: 5) {
-                        Text(grossDurationBadgeLabel + " h")
+                        Text(workDurationBadgeLabel + " h")
                             .font(.system(.headline, design: .rounded).weight(.bold))
                             .monospacedDigit()
                             .foregroundStyle(categoryAccent)
                             .lineLimit(1)
                             .minimumScaleFactor(0.72)
-                            .payScopeNumericTransition(value: grossDurationBadgeLabel)
+                            .payScopeNumericTransition(value: workDurationBadgeLabel)
 
                     Image(systemName: "arrow.right")
                         .font(.caption.weight(.bold))
@@ -719,11 +784,17 @@ struct DayEditorView: View {
         shiftTimeRange?.durationMinutes ?? 0
     }
 
-    private var grossDurationBadgeLabel: String {
+    private var workDurationBadgeLabel: String {
         guard totalGrossMinutes > 0 else { return "--:--" }
-        let hoursPart = totalGrossMinutes / 60
-        let minutePart = totalGrossMinutes % 60
-        return String(format: "%02d:%02d", hoursPart, minutePart)
+        return PayScopeFormatters.hhmmString(seconds: workDurationBadgeSeconds)
+    }
+
+    private var workDurationBadgeSeconds: Int {
+        service.calendarHoursSeconds(
+            for: previewDayEntry,
+            computedSeconds: currentPreviewMetrics.netSeconds,
+            breakMode: settings.effectiveCalendarHoursBreakMode
+        )
     }
 
     private var hasCompleteShiftTime: Bool {
@@ -835,12 +906,12 @@ struct DayEditorView: View {
         return hasher.finalize()
     }
 
-    private var previewComputation: ComputationResult {
-        let preview = DayEntry(date: selectedDate.startOfDayLocal(), type: selectedType)
+    private var previewDayEntry: DayEntry {
+        let preview = DayEntry(date: selectedDate.localCivilDayAtUTCMidnight(), type: selectedType)
         preview.creditedOverrideSeconds = isCreditedType ? creditedOverrideSeconds.map { max(0, $0) } : nil
         if usesManualDurationInput {
             preview.manualWorkedSeconds = max(0, manualWorkedSeconds)
-            return service.dayComputation(for: preview, entriesByDate: entryCache.entriesByDate, settings: settings)
+            return preview
         }
         let clampedBreakSeconds = (selectedType == .work) ? max(0, min(breakMinutes * 60, totalGrossSeconds)) : 0
         if let range = shiftTimeRange,
@@ -850,7 +921,26 @@ struct DayEditorView: View {
             preview.shiftEnd = end
             preview.breakSeconds = clampedBreakSeconds
         }
-        return service.dayComputation(for: preview, entriesByDate: entryCache.entriesByDate, settings: settings)
+        return preview
+    }
+
+    private var previewComputation: ComputationResult {
+        // When the editor is opened from the calendar, use the exact result that
+        // rendered that calendar cell until the user changes the draft. This
+        // prevents separate 13-week snapshots from drifting for credited days.
+        if !hasUnsavedUserChanges,
+           selectedDate.isSameLocalDay(as: date),
+           selectedType == previewEntry?.type,
+           isCreditedType,
+           let seededComputation {
+            return seededComputation
+        }
+
+        return service.dayComputation(
+            for: previewDayEntry,
+            entriesByDate: entryCache.entriesByDate,
+            settings: settings
+        )
     }
 
     private func metricBadge(title: String, value: String) -> some View {
@@ -1093,7 +1183,7 @@ struct DayEditorView: View {
                 year: year
             )) ?? []
             reconcileLocalWithCloud(for: dayDate)
-            if !hasUnsavedUserChanges {
+            if selectedDate.isSameLocalDay(as: dayDate), !hasUnsavedUserChanges {
                 applyLoadedEntries(allEntriesEffective, for: dayDate)
             }
         } catch {
@@ -1105,13 +1195,10 @@ struct DayEditorView: View {
 
     private func save() {
         let dayDate = selectedDate.startOfDayLocal()
-        // Compute UTC midnight for the same local civil day to avoid timezone shifts
-        let utcDayDate: Date = {
-            var utc = Calendar(identifier: .gregorian)
-            utc.timeZone = TimeZone(secondsFromGMT: 0)!
-            let comps = Calendar.current.dateComponents([.year, .month, .day], from: dayDate)
-            return utc.date(from: comps) ?? dayDate
-        }()
+        let autoCreditedSnapshotSeconds = isCreditedType && creditedOverrideSeconds == nil
+            ? currentPreviewMetrics.netSeconds
+            : nil
+        let utcDayDate = dayDate.localCivilDayAtUTCMidnight()
 
         let isTodaySave = dayDate.isSameLocalDay(as: Date().startOfDayLocal())
         let existing = allEntriesEffective.first(where: { $0.date.isSameLocalDay(as: dayDate) })
@@ -1125,7 +1212,7 @@ struct DayEditorView: View {
                 deleteFeedbackTrigger += 1
                 dismiss()
 
-                deleteLegacyTips(on: dayDate)
+                preserveTipBeforeDeletingShift(on: dayDate)
                 localStore.delete(on: dayDate)
                 allEntries.removeAll { $0.date.isSameLocalDay(as: dayDate) }
                 localEntries.removeAll { $0.date.isSameLocalDay(as: dayDate) }
@@ -1140,7 +1227,6 @@ struct DayEditorView: View {
                 }
 
                 Task {
-                    await AppleCalendarSyncService.shared.deleteEvent(for: dayDate)
                     do {
                         try await cloudKitService.deleteDayEntry(on: dayDate)
                     } catch {
@@ -1148,6 +1234,7 @@ struct DayEditorView: View {
                         print("CloudKit delete failed, local tombstone kept for retry: \(error)")
                         #endif
                     }
+                    await AppleCalendarSyncService.shared.deleteEvent(for: dayDate)
                 }
             } else {
                 hasUnsavedUserChanges = false
@@ -1171,8 +1258,10 @@ struct DayEditorView: View {
         target.creditedOverrideSeconds = nil
 
         if isCreditedType {
-            // Credited: store override if provided; shift times remain empty
+            // Credited: persist either the manual override or the automatic
+            // 13-week result as the binding payroll snapshot for this day.
             target.creditedOverrideSeconds = creditedOverrideSeconds.map { max(0, $0) }
+            target.manualWorkedSeconds = autoCreditedSnapshotSeconds.map { max(0, $0) }
         } else if usesManualDurationInput {
             target.manualWorkedSeconds = max(0, manualWorkedSeconds)
         } else {
@@ -1195,6 +1284,14 @@ struct DayEditorView: View {
         replaceCachedEntry(target)
 
         Task {
+            do {
+                try await cloudKitService.saveDayEntry(target)
+                localStore.save(target)
+            } catch {
+                #if DEBUG
+                print("CloudKit save failed, persisted locally as fallback: \(error)")
+                #endif
+            }
             refreshFollowingAutoCreditedEntries(changedFrom: dayDate)
             let mergedEntriesAfterSave = mergedEntriesReplacingDay(on: dayDate, with: target)
             await syncLockScreenWidgetsAndLiveActivity(
@@ -1207,14 +1304,7 @@ struct DayEditorView: View {
                 settings: settings
             )
 
-            do {
-                try await cloudKitService.saveDayEntry(target)
-                localStore.save(target)
-            } catch {
-                #if DEBUG
-                print("CloudKit save failed, persisted locally as fallback: \(error)")
-                #endif
-            }
+
         }
     }
 
@@ -1226,7 +1316,7 @@ struct DayEditorView: View {
         deleteFeedbackTrigger += 1
 
         // Delete from local cache
-        deleteLegacyTips(on: dayDate)
+        preserveTipBeforeDeletingShift(on: dayDate)
         localStore.delete(on: dayDate)
         allEntries.removeAll { $0.date.isSameLocalDay(as: dayDate) }
         localEntries.removeAll { $0.date.isSameLocalDay(as: dayDate) }
@@ -1234,7 +1324,6 @@ struct DayEditorView: View {
         refreshFollowingAutoCreditedEntries(changedFrom: dayDate)
 
         Task {
-            await AppleCalendarSyncService.shared.deleteEvent(for: dayDate)
             do {
                 try await cloudKitService.deleteDayEntry(on: dayDate)
             } catch {
@@ -1242,6 +1331,7 @@ struct DayEditorView: View {
                 print("CloudKit delete failed, local tombstone kept for retry: \(error)")
                 #endif
             }
+            await AppleCalendarSyncService.shared.deleteEvent(for: dayDate)
         }
 
         // Keep lock-screen widgets fresh for future changes too.
@@ -1256,35 +1346,20 @@ struct DayEditorView: View {
 
     @MainActor
     private func syncLockScreenWidgetsAndLiveActivity(entries: [DayEntry], isTodayChange: Bool) async {
-        if isTodayChange {
-            await PayScopeLiveActivityManager.syncAtAppLaunch(
-                settings: settings,
-                entries: entries
-            )
-        } else {
-            PayScopeLiveActivityManager.syncLockScreenWidgets(
-                settings: settings,
-                entries: entries
-            )
-        }
+        await PayScopeLiveActivityManager.syncAtAppLaunch(settings: settings, entries: entries)
     }
 
-    private func deleteLegacyTips(on date: Date) {
-        let tipsForDay = LocalTipEntryStore.shared
-            .loadAll()
-            .filter { $0.date.isSameLocalDay(as: date) }
-        guard !tipsForDay.isEmpty else { return }
 
-        for tip in tipsForDay {
-            LocalTipEntryStore.shared.delete(tip)
-            Task {
-                do {
-                    try await cloudKitService.deleteTipEntry(tip)
-                } catch {
-                    #if DEBUG
-                    print("CloudKit legacy tip delete failed, local tombstone kept for retry: \(error)")
-                    #endif
-                }
+    private func preserveTipBeforeDeletingShift(on day: Date) {
+        guard let tip = LocalTipEntryStore.shared.preserveTipBeforeDeletingShift(
+            localStore.load(on: day) ?? allEntriesEffective.first { $0.date.isSameLocalDay(as: day) }
+        ) else { return }
+        Task {
+            do {
+                try await cloudKitService.saveTipEntry(tip)
+                LocalTipEntryStore.shared.markSynced(tip)
+            } catch {
+                // The local tip remains pending for the next sync.
             }
         }
     }
@@ -1358,7 +1433,7 @@ struct DayEditorView: View {
     }
 
     private func creditedBaselineSeconds() -> Int {
-        let probe = DayEntry(date: selectedDate.startOfDayLocal(), type: selectedType)
+        let probe = DayEntry(date: selectedDate.localCivilDayAtUTCMidnight(), type: selectedType)
         let result = service.dayComputation(for: probe, entriesByDate: entryCache.entriesByDate, settings: settings)
         switch result {
         case let .ok(valueSeconds, _), let .warning(valueSeconds, _, _):
@@ -1372,7 +1447,13 @@ struct DayEditorView: View {
         if let override = day.creditedOverrideSeconds {
             return max(0, override)
         }
-        let result = service.dayComputation(for: day, entriesByDate: entryCache.entriesByDate, settings: settings)
+        // This path is only used after an earlier reference day changed. Bypass
+        // the saved snapshot so a fresh value can replace it deliberately.
+        let result = service.creditedResult(
+            for: day,
+            entriesByDate: entryCache.entriesByDate,
+            settings: settings
+        )
         switch result {
         case let .ok(valueSeconds, _), let .warning(valueSeconds, _, _):
             return valueSeconds
@@ -1738,26 +1819,123 @@ struct DayEditorView: View {
     }
 }
 
-private struct ShiftCategoryButtonStyle: ButtonStyle {
-    let selectedAccent: Color
-    let categoryAccent: Color
-    let isSelected: Bool
+private struct ShiftDatePickerSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var selection: Date
+    let accent: Color
+    @State private var draft: Date
+    @State private var month: Date
 
-    func makeBody(configuration: Configuration) -> some View {
-        let isPreviewingSelection = isSelected || configuration.isPressed
-        let accent = isPreviewingSelection ? categoryAccent : selectedAccent
+    private var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = Locale(identifier: "de_DE")
+        calendar.firstWeekday = 2
+        return calendar
+    }
 
-        configuration.label
-            .foregroundStyle(accent)
-            .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-            .dayEditorControl(
-                accent: accent,
-                cornerRadius: 15,
-                tintOpacity: isPreviewingSelection ? 0.12 : 0.028
-            )
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
-            .animation(.easeOut(duration: 0.16), value: isSelected)
+    init(selection: Binding<Date>, accent: Color) {
+        _selection = selection
+        self.accent = accent
+        _draft = State(initialValue: selection.wrappedValue)
+        let calendar = Calendar(identifier: .gregorian)
+        _month = State(initialValue: calendar.dateInterval(of: .month, for: Date())!.start)
+    }
+
+    private var leadingDays: Int {
+        (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    HStack {
+                        monthButton(offset: -1, symbol: "chevron.left", label: "Vorheriger Monat")
+                        Spacer()
+                        Text(month.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "de_DE"))))
+                            .font(.headline)
+                        Spacer()
+                        monthButton(offset: 1, symbol: "chevron.right", label: "Nächster Monat")
+                    }
+
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 6) {
+                        ForEach(["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"], id: \.self) { day in
+                            Text(day)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity)
+                        }
+                        ForEach(0..<42, id: \.self) { index in
+                            let day = index - leadingDays + 1
+                            if let range = calendar.range(of: .day, in: .month, for: month), range.contains(day),
+                               let date = calendar.date(byAdding: .day, value: day - 1, to: month) {
+                                dayButton(date)
+                            } else {
+                                Color.clear.frame(height: 44)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+            .navigationTitle("Datum auswählen")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Abbrechen")
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        selection = calendar.startOfDay(for: draft)
+                        dismiss()
+                    } label: { Image(systemName: "checkmark") }
+                    .accessibilityLabel("Datum übernehmen")
+                }
+            }
+        }
+        .tint(accent)
+        .dayEditorSheetSurface()
+        .presentationDetents([.height(480), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func monthButton(offset: Int, symbol: String, label: String) -> some View {
+        Button {
+            if let next = calendar.date(byAdding: .month, value: offset, to: month) {
+                month = next
+            }
+        } label: {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel(label)
+    }
+
+    private func dayButton(_ date: Date) -> some View {
+        let selected = calendar.isDate(date, inSameDayAs: draft)
+        let today = calendar.isDateInToday(date)
+        return Button {
+            draft = date
+        } label: {
+            Text("\(calendar.component(.day, from: date))")
+                .font(.body.weight(selected || today ? .bold : .regular))
+                .foregroundStyle(selected ? Color.white : today ? accent : Color.primary)
+                .frame(width: 40, height: 40)
+                .background(selected ? accent : Color.clear, in: Circle())
+                .overlay {
+                    Circle().strokeBorder(today ? accent : Color.clear, lineWidth: 2)
+                        .padding(selected ? -3 : 0)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier: "de_DE"))))
+        .accessibilityValue(today ? "Heute" : "")
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }
 

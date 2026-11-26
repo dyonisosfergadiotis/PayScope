@@ -126,7 +126,11 @@ struct PayScope_AW_Complications: Widget {
         }
         .configurationDisplayName("Schichtinformationen")
         .description("Zeigt Schichtstatus, Restzeit oder Startzeit direkt auf dem Zifferblatt.")
+        #if os(watchOS)
         .supportedFamilies([.accessoryCircular, .accessoryInline, .accessoryCorner])
+        #else
+        .supportedFamilies([.accessoryCircular, .accessoryInline])
+        #endif
     }
 }
 
@@ -141,8 +145,10 @@ private struct PayScopeWatchWidgetEntryView: View {
     var body: some View {
         Group {
             switch family {
+            #if os(watchOS)
             case .accessoryCorner:
                 cornerView
+            #endif
             case .accessoryCircular:
                 circularView
             case .accessoryInline:
@@ -168,58 +174,34 @@ private struct PayScopeWatchWidgetEntryView: View {
     private func rectangularShiftView(day: WatchWidgetDay, now: Date) -> some View {
         let currentAccent = day.categoryColor
 
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 5) {
                 Image(systemName: day.iconName)
-                    .font(.system(size: 11, weight: .black))
+                    .font(.system(size: 13, weight: .black))
                     .foregroundStyle(currentAccent)
-                    .frame(width: 15, height: 15)
+                    .frame(width: 17, height: 17)
 
-                Text(title(for: day, now: now))
-                    .font(.system(size: 13, weight: .black, design: .rounded))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                Group {
+                    if day.isActive(at: now), let end = day.shiftEnd {
+                        Text(end, style: .timer)
+                            .monospacedDigit()
+                    } else {
+                        Text(day.dayTypeLabel)
+                    }
+                }
+                .font(.system(size: 15, weight: .black, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
 
                 Spacer(minLength: 2)
 
-                Text(payText(for: day, now: now))
-                    .font(.system(size: 12, weight: .black, design: .rounded).monospacedDigit())
-                    .foregroundStyle(currentAccent)
+                Text(Self.longDateFormatter.string(from: day.date))
+                    .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .layoutPriority(1)
                     .lineLimit(1)
                     .minimumScaleFactor(0.58)
             }
-
-            HStack(spacing: 6) {
-                if day.isActive(at: now), let end = day.shiftEnd {
-                    Image(systemName: day.iconName)
-                        .font(.system(size: 9, weight: .black))
-                        .foregroundStyle(currentAccent)
-
-                    Text(end, style: .timer)
-                        .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.primary)
-
-                    Spacer(minLength: 2)
-
-                    GeometryReader { geometry in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(currentAccent.opacity(0.20))
-                            Capsule()
-                                .fill(currentAccent)
-                                .frame(width: geometry.size.width * day.progress(at: now))
-                        }
-                    }
-                    .frame(width: 42, height: 4)
-                    .accessibilityLabel("Schichtfortschritt")
-                    .accessibilityValue(Text(day.progress(at: now), format: .percent.precision(.fractionLength(0))))
-                } else {
-                    Text(Self.longDateFormatter.string(from: day.date))
-                        .font(.system(size: 10, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .lineLimit(1)
-            .minimumScaleFactor(0.68)
 
             HStack(alignment: .center, spacing: 5) {
                 bottomMetric(label: "Start", value: startTimeText(for: day), alignment: .leading, frameAlignment: .leading)
@@ -227,11 +209,11 @@ private struct PayScopeWatchWidgetEntryView: View {
                 Spacer(minLength: 0)
 
                 Text(durationText(for: day))
-                    .font(.system(size: 10, weight: .black, design: .rounded).monospacedDigit())
+                    .font(.system(size: 12, weight: .black, design: .rounded).monospacedDigit())
                     .foregroundStyle(currentAccent)
                     .lineLimit(1)
                     .minimumScaleFactor(0.64)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 4)
                     .padding(.vertical, 2)
                     .background(currentAccent.opacity(0.16), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
 
@@ -250,12 +232,12 @@ private struct PayScopeWatchWidgetEntryView: View {
                 .lineLimit(1)
 
             Text(value)
-                .font(.system(size: 11, weight: .heavy, design: .rounded).monospacedDigit())
+                .font(.system(size: 13, weight: .heavy, design: .rounded).monospacedDigit())
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
-        .frame(minWidth: 34, alignment: frameAlignment)
+        .frame(minWidth: 38, alignment: frameAlignment)
     }
 
     private func currentDay(at now: Date) -> WatchWidgetDay? {
@@ -390,10 +372,6 @@ private struct PayScopeWatchWidgetEntryView: View {
         }
     }
 
-    private func title(for day: WatchWidgetDay, now: Date) -> String {
-        day.isActive(at: now) ? "\(day.dayTypeLabel) läuft" : day.dayTypeLabel
-    }
-
     private func startTimeText(for day: WatchWidgetDay) -> String {
         guard let start = day.shiftStart else { return "Ganzt." }
         return Self.timeFormatter.string(from: start)
@@ -406,11 +384,6 @@ private struct PayScopeWatchWidgetEntryView: View {
 
     private func durationText(for day: WatchWidgetDay) -> String {
         Self.hoursString(seconds: day.displayedSeconds)
-    }
-
-    private func payText(for day: WatchWidgetDay, now: Date) -> String {
-        let cents = day.isActive(at: now) ? day.earnedSoFarPayCents : day.payCents
-        return Self.currencyFormatter.string(from: NSNumber(value: Double(cents) / 100.0)) ?? "0,00 €"
     }
 
     private static func hoursString(seconds: Int) -> String {
@@ -440,18 +413,11 @@ private struct PayScopeWatchWidgetEntryView: View {
     private static let longDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "de_DE")
-        formatter.dateFormat = "EEE, dd.MM."
+        formatter.dateFormat = "EE, dd.MM."
         return formatter
     }()
 
-    private static let currencyFormatter: NumberFormatter = {
-        let formatter = NumberFormatter()
-        formatter.locale = Locale(identifier: "de_DE")
-        formatter.numberStyle = .currency
-        formatter.currencyCode = "EUR"
-        formatter.maximumFractionDigits = 2
-        return formatter
-    }()
+
 }
 
 private struct WatchWidgetSnapshot: Codable, Equatable {
@@ -690,9 +656,11 @@ extension WatchWidgetDay {
     PayScopeWatchWidgetEntry(date: .now, snapshot: .preview, focusDay: .previewActive, isPlaceholder: true)
 }
 
+#if os(watchOS)
 #Preview(as: .accessoryCorner) {
     PayScope_AW_Widgets()
 } timeline: {
     PayScopeWatchWidgetEntry(date: .now, snapshot: .preview, focusDay: .previewActive, isPlaceholder: true)
 }
+#endif
 #endif
