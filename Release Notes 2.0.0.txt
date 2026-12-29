@@ -1,15 +1,16 @@
 PayScope 2.0.0
 
-NEU
+ÄNDERUNGEN
 - Neuer Monatskalender: jede Woche als Karte, mit Stunden und Verdienst pro KW.
 - Tippe auf eine KW und sie öffnet sich als Wochenraster mit deinen Schichtzeiten.
 - Agenda: der Monat als Liste zum Scrollen. Heute siehst du, wie lange deine Schicht noch läuft.
 - Kalenderlayout wählbar: Monat, Agenda oder Klassisch (Einstellungen > Kalender).
 - Stunden, Verdienst und Trinkgeld stehen in einer gemeinsamen Summenleiste.
-
-VERBESSERT
 - Einstellungen neu sortiert und zusammengefasst, mit den aktuellen Werten auf einen Blick.
 - Akzentfarbe direkt in den Einstellungen wählbar.
 
 BEHOBEN
 - Trinkgeld an einem Schichttag wurde im Kalender doppelt gezählt. Deine Monatssumme kann dadurch niedriger ausfallen als bisher.
+
+BEKANNTE FEHLER
+- Keine bekannt. Die Version wurde aber noch nicht auf dem iPhone oder im Simulator getestet.
