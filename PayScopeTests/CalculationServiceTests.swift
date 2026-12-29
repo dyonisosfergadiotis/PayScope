@@ -670,6 +670,31 @@ final class CalculationServiceTests: XCTestCase {
         XCTAssertEqual(result.valueSecondsOrZero, savedCredit)
     }
 
+    func testLookbackAverageUsesTwelveOrThirteenWeeks() {
+        let targetDate = dateFrom(year: 2026, month: 9, day: 18)
+        let sickDay = DayEntry(date: targetDate, type: .sick)
+        // Week 13 is empty and therefore counts as 0 only for the 13-week rule.
+        let references = (1...12).map { week in
+            DayEntry(
+                date: targetDate.addingDays(week * -7, calendar: calendar),
+                type: .manual,
+                manualWorkedSeconds: 13 * 1800
+            )
+        }
+        let service = CalculationService(calendar: calendar)
+        let entriesByDate = service.makeEntriesByDateLookup(from: [sickDay] + references)
+
+        let twelve = service.creditedResult(
+            for: sickDay, entriesByDate: entriesByDate, settings: Settings(vacationLookbackCount: 12)
+        )
+        let thirteen = service.creditedResult(
+            for: sickDay, entriesByDate: entriesByDate, settings: Settings(vacationLookbackCount: 13)
+        )
+
+        XCTAssertEqual(twelve.valueSecondsOrZero, 13 * 1800)
+        XCTAssertEqual(thirteen.valueSecondsOrZero, 12 * 1800)
+    }
+
     func testExplicitCreditedRefreshIgnoresTargetsSavedSnapshot() {
         let targetDate = dateFrom(year: 2026, month: 9, day: 18)
         let sickDay = DayEntry(

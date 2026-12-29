@@ -2,8 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { attest, assertion, type Identity } from './device-auth';
 
 type Shift = { id: string; start: number; end: number; attributes: Record<string, unknown>; state: Record<string, unknown> };
-type Plan = { foregroundUntil?: number; activeIDs?: string[]; activityTokens?: Record<string,string>; revision: number; environment: 'sandbox'|'production'; token?: string; startToken?: string; reminderMinutes: number; reminders: boolean; live: 'off'|'shift'|'upcoming'; shifts: Shift[] };
-type Job = { id: string; at: number; expires: number; kind: 'reminder'|'start'|'update'|'end'; shift: Shift; attempts: number };
+type Plan = { foregroundUntil?: number; activeIDs?: string[]; activityTokens?: Record<string,string>; revision: number; environment: 'sandbox'|'production'; token?: string; startToken?: string; widgetToken?: string; reminderMinutes: number; reminders: boolean; live: 'off'|'shift'|'upcoming'; shifts: Shift[] };
+type Job = { id: string; at: number; expires: number; kind: 'reminder'|'start'|'update'|'end'|'widget'; shift: Shift; attempts: number };
 export function reminderBody(start: number, now: number): string {
  const seconds=Math.max(0,start-now);
  if(seconds<60)return 'Deine Schicht beginnt in weniger als einer Minute.';
@@ -78,6 +78,9 @@ export class DeviceSchedule extends DurableObject<Env> {
    if(plan.reminders && plan.token) jobs.push({id:shift.id+':reminder',at:shift.start-plan.reminderMinutes*60,expires:shift.start,kind:'reminder',shift,attempts:0});
    if(plan.live!=='off' && plan.startToken && !plan.activeIDs?.includes(shift.id) && !tokens[shift.id]) jobs.push({id:shift.id+':start',at:shift.start-(plan.live==='upcoming'?900:0),expires:Math.min(shift.end,shift.start+300),kind:'start',shift,attempts:0});
   }
+  // Widgets already hold these transitions in their timeline; the push only repairs missed reloads.
+  // One second late so the reloaded timeline lies past the boundary.
+  if(plan.widgetToken)for(const shift of plan.shifts)for(const at of [shift.start,shift.end])jobs.push({id:shift.id+':widget:'+Math.floor(at),at:at+1,expires:at+900,kind:'widget',shift,attempts:0});
   for(const shift of plan.shifts)if(tokens[shift.id])jobs.push({id:shift.id+':end',at:plan.live==='off'?now:shift.end,expires:shift.end+3600,kind:'end',shift,attempts:0});
   // End activities whose shifts were removed from the replacement snapshot.
   for(const shift of previous?.shifts??[])if(tokens[shift.id]&&!plan.shifts.some(s=>s.id===shift.id))jobs.push({id:shift.id+':end',at:now,expires:now+3600,kind:'end',shift,attempts:0});
@@ -108,13 +111,14 @@ export class DeviceSchedule extends DurableObject<Env> {
   if(job.kind!=='reminder' && (plan.foregroundUntil??0)>Date.now()/1000){
    await this.ctx.storage.setAlarm((Math.min(plan.foregroundUntil!,Date.now()/1000+30)+1)*1000);return;
   }
-  const token=job.kind==='reminder'?plan.token:job.kind==='start'?plan.startToken:activities[job.shift.id];
+  const token=job.kind==='reminder'?plan.token:job.kind==='start'?plan.startToken:job.kind==='widget'?plan.widgetToken:activities[job.shift.id];
   let retry=false;
   if(token && job.expires>Date.now()/1000){
    const timestamp=Math.floor(Date.now()/1000);
-   const aps=job.kind==='reminder'?{alert:{title:'Deine Schicht beginnt bald',body:reminderBody(job.shift.start,timestamp)},sound:'default'}:{timestamp,event:job.kind,'content-state':{...job.shift.state,...(job.kind==='end'?{isCompleted:true}:{})},...(job.kind==='start'?{'attributes-type':'PayScope_WidgetsAttributes',attributes:job.shift.attributes,alert:{title:'Deine Schicht',body:'PayScope begleitet deine Arbeitszeit.'},'stale-date':Math.floor(job.shift.end)}:job.kind==='end'?{'dismissal-date':timestamp}:{'stale-date':Math.floor(job.shift.end)})};
+   const pushType=job.kind==='reminder'?'alert':job.kind==='widget'?'widgets':'liveactivity';
+   const aps=job.kind==='widget'?{'content-changed':true}:job.kind==='reminder'?{alert:{title:'Deine Schicht beginnt bald',body:reminderBody(job.shift.start,timestamp)},sound:'default'}:{timestamp,event:job.kind,'content-state':{...job.shift.state,...(job.kind==='end'?{isCompleted:true}:{})},...(job.kind==='start'?{'attributes-type':'PayScope_WidgetsAttributes',attributes:job.shift.attributes,alert:{title:'Deine Schicht',body:'PayScope begleitet deine Arbeitszeit.'},'stale-date':Math.floor(job.shift.end)}:job.kind==='end'?{'dismissal-date':timestamp}:{'stale-date':Math.floor(job.shift.end)})};
    try{
-    const response=await fetch(`https://api${plan.environment==='sandbox'?'.sandbox':''}.push.apple.com/3/device/${token}`,{method:'POST',headers:{authorization:`bearer ${await authorization(this.env)}`,'apns-topic':this.env.BUNDLE_ID+(job.kind==='reminder'?'':'.push-type.liveactivity'),'apns-push-type':job.kind==='reminder'?'alert':'liveactivity','apns-priority':'10','apns-expiration':String(Math.floor(job.expires)),'apns-collapse-id':job.id.slice(0,64)},body:JSON.stringify({aps}),signal:AbortSignal.timeout(15000)});
+    const response=await fetch(`https://api${plan.environment==='sandbox'?'.sandbox':''}.push.apple.com/3/device/${token}`,{method:'POST',headers:{authorization:`bearer ${await authorization(this.env)}`,'apns-topic':this.env.BUNDLE_ID+(pushType==='alert'?'':'.push-type.'+pushType),'apns-push-type':pushType,'apns-priority':job.kind==='widget'?'5':'10','apns-expiration':String(Math.floor(job.expires)),'apns-collapse-id':job.id.slice(0,64)},body:JSON.stringify({aps}),signal:AbortSignal.timeout(15000)});
     retry=response.status===429||response.status>=500;
     console.log(JSON.stringify({event:'push-result',kind:job.kind,status:response.status}));
    }catch{retry=true;}
@@ -167,7 +171,7 @@ export default {
     if(data.foregroundUntil!==undefined && (!Number.isFinite(data.foregroundUntil)||data.foregroundUntil>Date.now()/1000+60))throw new Error();
     if(data.activeIDs!==undefined && (!Array.isArray(data.activeIDs)||data.activeIDs.length>64||data.activeIDs.some((id: unknown)=>typeof id!=='string'||id.length>50)))throw new Error();
     if(data.activityTokens!==undefined && (typeof data.activityTokens!=='object'||data.activityTokens===null||Object.keys(data.activityTokens).length>64||Object.values(data.activityTokens).some(t=>typeof t!=='string'||! /^[a-f0-9]{32,512}$/.test(t))))throw new Error();
-    for(const t of [data.token,data.startToken])if(t&&!/^[a-f0-9]{32,512}$/.test(t))throw new Error();
+    for(const t of [data.token,data.startToken,data.widgetToken])if(t&&!/^[a-f0-9]{32,512}$/.test(t))throw new Error();
     for(const s of data.shifts)if(typeof s.id!=='string'||s.id.length>50||!Number.isFinite(s.start)||!Number.isFinite(s.end)||s.end<=s.start||s.end>Date.now()/1000+86400*40||!s.attributes||!s.state)throw new Error();
     await stub.replace(data);
    }else if(url.pathname==='/v1/activity'){

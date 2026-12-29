@@ -977,7 +977,7 @@ final class CloudKitService: ObservableObject {
             record = CKRecord(recordType: CloudKitRecordKeys.Settings.type.rawValue, recordID: recordID)
         }
         applyPendingCategoryColors(to: settings)
-        applyPendingTipsPreferences(to: settings)
+        applyPendingPreferences(to: settings)
         applySettingsFields(to: record, from: settings, saveDate: saveDate, profile: profile)
         return record
     }
@@ -1193,45 +1193,63 @@ final class CloudKitService: ObservableObject {
     @MainActor private(set) var settingsWriteGeneration = 0
     @MainActor private(set) var pendingSettingsWrites = 0
 
-    private static let pendingTipsKey = "payscope.pendingTipsPreferences.v1"
+    // Keep the original key so already pending tips edits are not lost.
+    private static let pendingPreferencesKey = "payscope.pendingTipsPreferences.v1"
 
     @MainActor
-    private var pendingTipsPreferences: [String: Bool] {
-        get { UserDefaults.standard.dictionary(forKey: Self.pendingTipsKey) as? [String: Bool] ?? [:] }
-        set { UserDefaults.standard.set(newValue, forKey: Self.pendingTipsKey) }
+    private var pendingPreferences: [String: Bool] {
+        get { UserDefaults.standard.dictionary(forKey: Self.pendingPreferencesKey) as? [String: Bool] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.pendingPreferencesKey) }
     }
 
     @MainActor
-    var hasPendingTipsPreferences: Bool { !pendingTipsPreferences.isEmpty }
+    var hasPendingPreferences: Bool { !pendingPreferences.isEmpty }
 
     @MainActor
     func selectTipsPreference(_ value: Bool, amount: Bool = false, settings: Settings) {
+        selectPreference(value, for: amount ? \.showTipsButtonAmount : \.showTipsButton, settings: settings)
+    }
+
+    /// Toggles that survive a failed or reduced cloud write until the cloud confirms their value.
+    private static let protectedPreferences: [(field: CloudKitRecordKeys.Settings, keyPath: ReferenceWritableKeyPath<Settings, Bool?>)] = [
+        (.showTipsButton, \.showTipsButton),
+        (.showTipsButtonAmount, \.showTipsButtonAmount),
+        (.showLiveActivity, \.showLiveActivity),
+        (.liveActivityShowsUpcomingShift, \.liveActivityShowsUpcomingShift),
+        (.liveActivityPauseModeEnabled, \.liveActivityPauseModeEnabled),
+        (.widgetShowsNextShift, \.widgetShowsNextShift),
+        (.widgetShowsAllDayStatus, \.widgetShowsAllDayStatus)
+    ]
+
+    @MainActor
+    func selectPreference(_ value: Bool, for keyPath: ReferenceWritableKeyPath<Settings, Bool?>, settings: Settings) {
+        // Register the edit synchronously, before a suspended cloud fetch can resume.
         settingsWriteGeneration += 1
-        let field = amount ? CloudKitRecordKeys.Settings.showTipsButtonAmount : .showTipsButton
-        pendingTipsPreferences[field.rawValue] = value
-        applyPendingTipsPreferences(to: settings)
+        settings[keyPath: keyPath] = value
+        guard let field = Self.protectedPreferences.first(where: { $0.keyPath == keyPath })?.field else {
+            assertionFailure("Preference is missing from protectedPreferences")
+            return
+        }
+        pendingPreferences[field.rawValue] = value
     }
 
     @MainActor
-    func applyPendingTipsPreferences(to settings: Settings) {
-        let pending = pendingTipsPreferences
-        if let value = pending[CloudKitRecordKeys.Settings.showTipsButton.rawValue] {
-            settings.showTipsButton = value
-        }
-        if let value = pending[CloudKitRecordKeys.Settings.showTipsButtonAmount.rawValue] {
-            settings.showTipsButtonAmount = value
+    func applyPendingPreferences(to settings: Settings) {
+        let pending = pendingPreferences
+        for (field, keyPath) in Self.protectedPreferences {
+            if let value = pending[field.rawValue] { settings[keyPath: keyPath] = value }
         }
     }
 
     @MainActor
-    private func acknowledgeTipsPreferences(in record: CKRecord) {
-        var pending = pendingTipsPreferences
+    private func acknowledgePreferences(in record: CKRecord) {
+        var pending = pendingPreferences
         for (field, value) in pending {
             if let saved = record[field] as? NSNumber, saved.boolValue == value {
                 pending.removeValue(forKey: field)
             }
         }
-        pendingTipsPreferences = pending
+        pendingPreferences = pending
     }
 
     private static let pendingCategoryColorsKey = "payscope.pendingCategoryColors.v1"
@@ -1301,7 +1319,7 @@ final class CloudKitService: ObservableObject {
         do {
             let fullRecord = await buildSettingsRecord(from: settings, saveDate: saveDate, profile: .full)
             let savedRecord = try await privateDatabase.save(fullRecord)
-            acknowledgeTipsPreferences(in: savedRecord)
+            acknowledgePreferences(in: savedRecord)
             acknowledgeCategoryColors(in: savedRecord)
             settings.updatedAt = saveDate
             Self.logger.debug("Upserted Settings singleton")
@@ -1319,7 +1337,7 @@ final class CloudKitService: ObservableObject {
                     profile: .appearance
                 )
                 let savedRecord = try await privateDatabase.save(appearanceRecord)
-                acknowledgeTipsPreferences(in: savedRecord)
+                acknowledgePreferences(in: savedRecord)
                 acknowledgeCategoryColors(in: savedRecord)
                 settings.updatedAt = saveDate
                 Self.logger.warning("Settings save succeeded with appearance profile after initial error: \(String(describing: error), privacy: .public)")

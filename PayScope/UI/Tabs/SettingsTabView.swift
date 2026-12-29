@@ -5,12 +5,11 @@ import PDFKit
 import ActivityKit
 import WidgetKit
 
-private enum SettingsRoute: Hashable {
+enum SettingsRoute: Hashable {
     case pay
     case netDefaults
     case tips
     case workweek
-    case weeklyTarget
     case appearance
     case calendar
     case export
@@ -20,6 +19,10 @@ private enum SettingsRoute: Hashable {
     case widgetsLiveActivity
     case holidays
     case appleCalendar
+    case monthValue
+    case categoryColors
+    case notifications
+    case infoAndData
 }
 
 struct SettingsTabView: View {
@@ -38,13 +41,14 @@ struct SettingsTabView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                basicSettingsSections
-                PushSettingsView()
-                advancedSettingsSection
-                dataAndAppSettingsSection
+            Group {
+                if PayScopeEdition.isClassic {
+                    classicForm
+                } else {
+                    SettingsOverviewView(settings: $settings)
+                        .payScopeBackground(accent: settings.themeAccent.color)
+                }
             }
-            .formStyle(.grouped)
             .navigationTitle("Einstellungen")
             .navigationDestination(for: SettingsRoute.self) { route in
                 settingsDestination(for: route)
@@ -73,6 +77,19 @@ struct SettingsTabView: View {
             : settings.themeAccent.color))
     }
 
+    /// The 1.6.2 list, shown by the PayScope Classic target.
+    private var classicForm: some View {
+        Form {
+            workSettingsSection
+            calendarSettingsSection
+            appearanceSettingsSection
+            PushSettingsView()
+            dataAndAppSettingsSection
+            resetSection
+        }
+        .formStyle(.grouped)
+    }
+
     private func settingsNavigationLink(
         route: SettingsRoute,
         title: String,
@@ -99,8 +116,6 @@ struct SettingsTabView: View {
             TipsSettingsView(settings: $settings)
         case .workweek:
             WorkweekSettingsView(settings: $settings)
-        case .weeklyTarget:
-            WeeklyTargetSettingsView(settings: $settings)
         case .appearance:
             AppearanceSettingsView(settings: $settings)
         case .calendar:
@@ -119,11 +134,21 @@ struct SettingsTabView: View {
             HolidayImportSettingsView(settings: $settings)
         case .appleCalendar:
             AppleCalendarSettingsView(settings: settings)
+        case .monthValue:
+            MonthValueSettingsView(settings: $settings)
+        case .categoryColors:
+            AppearanceSettingsView(settings: $settings, showsAccent: false)
+        case .notifications:
+            NotificationSettingsView(settings: $settings)
+        case .infoAndData:
+            InfoAndDataSettingsView {
+                resetWarningFeedbackTrigger += 1
+                showResetConfirmation = true
+            }
         }
     }
 
-    @ViewBuilder
-    private var basicSettingsSections: some View {
+    private var workSettingsSection: some View {
         Section("Arbeit") {
             settingsNavigationLink(
                 route: .pay,
@@ -133,27 +158,54 @@ struct SettingsTabView: View {
             )
 
             settingsNavigationLink(
+                route: .workweek,
+                title: "Arbeitszeit",
+                subtitle: "Arbeitstage und Sollstunden pro Woche festlegen",
+                systemImage: "clock"
+            )
+
+            settingsNavigationLink(
+                route: .shiftShortcuts,
+                title: "Schichtvorlagen",
+                subtitle: "Namen und Zeiten für schnelle Schichten bearbeiten",
+                systemImage: "clock.badge"
+            )
+
+            settingsNavigationLink(
+                route: .rules,
+                title: "Berechnungsregeln",
+                subtitle: "Pausen, Gutschriften und Referenzlogik konfigurieren",
+                systemImage: "slider.horizontal.3"
+            )
+
+            settingsNavigationLink(
                 route: .tips,
                 title: "Trinkgeld",
                 subtitle: tipsSettingsSubtitle,
                 systemImage: "eurosign.circle"
             )
+        }
+    }
 
+    private var calendarSettingsSection: some View {
+        Section("Feiertage & Kalender") {
             settingsNavigationLink(
-                route: .workweek,
-                title: "Arbeitswoche",
-                subtitle: "Arbeitstage pro Woche festlegen",
-                systemImage: "calendar.badge.clock"
+                route: .holidays,
+                title: "Feiertage",
+                subtitle: "Region, Import und automatische Markierung einstellen",
+                systemImage: "flag"
             )
 
             settingsNavigationLink(
-                route: .weeklyTarget,
-                title: "Wochenstunden",
-                subtitle: "Sollstunden pro Woche hinterlegen",
-                systemImage: "clock"
+                route: .appleCalendar,
+                title: "Apple Kalender",
+                subtitle: appleCalendarSubtitle,
+                systemImage: "calendar.badge.plus"
             )
         }
+    }
 
+    private var appearanceSettingsSection: some View {
         Section("Darstellung") {
             settingsNavigationLink(
                 route: .appearance,
@@ -164,9 +216,16 @@ struct SettingsTabView: View {
 
             settingsNavigationLink(
                 route: .calendar,
-                title: "Kalender",
+                title: "Kalenderansicht",
                 subtitle: "Kalenderzellen und Wocheninfos anpassen",
                 systemImage: "rectangle.3.group"
+            )
+
+            settingsNavigationLink(
+                route: .widgetsLiveActivity,
+                title: "Widgets und Live Activity",
+                subtitle: "Lock-Screen-Widgets, Live Activity und Aktualisierung",
+                systemImage: "rectangle.inset.filled.and.person.filled"
             )
         }
     }
@@ -190,45 +249,7 @@ struct SettingsTabView: View {
         }
     }
 
-    @ViewBuilder
-    private var advancedSettingsSection: some View {
-        Section("Weitere Einstellungen") {
-                settingsNavigationLink(
-                    route: .rules,
-                    title: "Berechnungsregeln",
-                    subtitle: "Pausen, Gutschriften und Referenzlogik konfigurieren",
-                    systemImage: "slider.horizontal.3"
-                )
-
-                settingsNavigationLink(
-                    route: .shiftShortcuts,
-                    title: "Schichtvorlagen",
-                    subtitle: "Namen und Zeiten für schnelle Schichten bearbeiten",
-                    systemImage: "clock.badge"
-                )
-
-                settingsNavigationLink(
-                    route: .widgetsLiveActivity,
-                    title: "Widgets und Live Activity",
-                    subtitle: "Lock-Screen-Widgets, Live Activity und Aktualisierung",
-                    systemImage: "rectangle.inset.filled.and.person.filled"
-                )
-
-                settingsNavigationLink(
-                    route: .holidays,
-                    title: "Feiertage",
-                    subtitle: "Region, Import und automatische Markierung einstellen",
-                    systemImage: "flag"
-                )
-
-                settingsNavigationLink(
-                    route: .appleCalendar,
-                    title: "Apple Kalender",
-                    subtitle: appleCalendarSubtitle,
-                    systemImage: "calendar.badge.plus"
-                )
-
-        }
+    private var resetSection: some View {
         Section {
             Button("App zurücksetzen", role: .destructive) {
                 resetWarningFeedbackTrigger += 1
@@ -708,43 +729,42 @@ private struct WorkweekSettingsView: View {
                     in: 1...7
                 )
             }
+
+            WeeklyTargetSettingsSection(settings: $settings)
         }
-        .navigationTitle("Arbeitswoche")
+        .navigationTitle("Arbeitszeit")
     }
 }
 
-private struct WeeklyTargetSettingsView: View {
+private struct WeeklyTargetSettingsSection: View {
     @EnvironmentObject private var cloudKitService: CloudKitService
     @Binding var settings: Settings
     @State private var weeklyHoursInput = ""
 
     var body: some View {
-        Form {
-            Section(
-                header: Text("Wochenstunden"),
-                footer: Text("Steuert Sollzeit und Feiertagsgutschrift.")
-            ) {
+        Section(
+            header: Text("Wochenstunden"),
+            footer: Text("Steuert Sollzeit und Feiertagsgutschrift.")
+        ) {
+            
+            HStack{
+                TextField("Sollstunden pro Woche", text: $weeklyHoursInput)
+                    .keyboardType(.decimalPad)
                 
-                HStack{
-                    TextField("Sollstunden pro Woche", text: $weeklyHoursInput)
-                        .keyboardType(.decimalPad)
-                    
-                    if !weeklyHoursInput.isEmpty && parseHoursToSeconds(weeklyHoursInput) == nil {
-                        Text("Bitte einen gültigen Stundenwert eingeben.")
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                    }
-                    Spacer()
-                    Button {
-                        settings.weeklyTargetSeconds = parseHoursToSeconds(weeklyHoursInput)
-                        Task { try? await cloudKitService.saveSettings(settings) }
-                    } label: {
-                        Image(systemName: "checkmark")
-                    }
+                if !weeklyHoursInput.isEmpty && parseHoursToSeconds(weeklyHoursInput) == nil {
+                    Text("Bitte einen gültigen Stundenwert eingeben.")
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                }
+                Spacer()
+                Button {
+                    settings.weeklyTargetSeconds = parseHoursToSeconds(weeklyHoursInput)
+                    Task { try? await cloudKitService.saveSettings(settings) }
+                } label: {
+                    Image(systemName: "checkmark")
                 }
             }
         }
-        .navigationTitle("Wochenstunden")
         .onAppear {
             weeklyHoursInput = settings.weeklyTargetSeconds.map { String(format: "%.1f", Double($0) / 3600) } ?? ""
         }
@@ -755,10 +775,12 @@ private struct WeeklyTargetSettingsView: View {
 }
 
 private struct RulesSettingsView: View {
+    @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var cloudKitService: CloudKitService
     @Binding var settings: Settings
     @State private var fixedVacationHoursInput = ""
     @State private var fixedHolidayHoursInput = ""
+    @State private var recalculationCount = 0
 
     var body: some View {
         Form {
@@ -768,7 +790,7 @@ private struct RulesSettingsView: View {
             ) {
                 Picker("Berechnungsart", selection: vacationCreditingModeBinding) {
                     ForEach(VacationCreditingMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
+                        Text(lookbackText(mode.label)).tag(mode)
                     }
                 }
 
@@ -801,11 +823,11 @@ private struct RulesSettingsView: View {
 
             Section(
                 header: Text("Feiertagsgutschrift"),
-                footer: Text("Wähle festen Wert oder 13-Wochen-Regel wie bei Urlaub.")
+                footer: Text("Wähle festen Wert oder \(settings.vacationLookbackCount)-Wochen-Regel wie bei Urlaub.")
             ) {
                 Picker("Berechnungsart", selection: holidayCreditingModeBinding) {
                     ForEach(HolidayCreditingMode.allCases) { mode in
-                        Text(mode.label).tag(mode)
+                        Text(lookbackText(mode.label)).tag(mode)
                     }
                 }
 
@@ -851,9 +873,17 @@ private struct RulesSettingsView: View {
             }
 
             Section(
-                header: Text("13-Wochen-Logik"),
-                footer: Text("Gilt für Urlaub, Feiertag und Krank bei 13-Wochen-Regel.")
+                header: Text("\(settings.vacationLookbackCount)-Wochen-Logik"),
+                footer: Text("Gilt für Urlaub, Feiertag und Krank bei \(settings.vacationLookbackCount)-Wochen-Regel. Ist die 12-Wochen-Regel aus, gelten 13 Wochen. Beim Umschalten werden alle automatisch berechneten Tage neu berechnet, auch vergangene.")
             ) {
+                Toggle("12-Wochen-Regel", isOn: twelveWeekRuleBinding)
+                if recalculationCount > 0 {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Tage werden neu berechnet …")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Toggle("Lückenlose Historie erzwingen", isOn: strictHistoryBinding)
                 Toggle("Fehlende Referenztage als 0 zählen", isOn: countMissingAsZeroBinding)
             }
@@ -894,6 +924,30 @@ private struct RulesSettingsView: View {
                 Task { try? await cloudKitService.saveSettings(settings) }
             }
         )
+    }
+
+    /// On: average of the last 12 weeks, off: 13 weeks.
+    private var twelveWeekRuleBinding: Binding<Bool> {
+        Binding(
+            get: { settings.vacationLookbackCount == 12 },
+            set: { isOn in
+                settings.vacationLookbackCount = isOn ? 12 : 13
+                try? modelContext.save()
+                Task { try? await cloudKitService.saveSettings(settings) }
+                recalculationCount += 1
+                Task {
+                    await CreditedSnapshotRefresher.repairAllSnapshotsIfNeeded(
+                        settings: settings,
+                        cloudKitService: cloudKitService
+                    )
+                    recalculationCount -= 1
+                }
+            }
+        )
+    }
+
+    private func lookbackText(_ label: String) -> String {
+        label.replacingOccurrences(of: "13-Wochen", with: "\(settings.vacationLookbackCount)-Wochen")
     }
 
     private var strictHistoryBinding: Binding<Bool> {
@@ -987,31 +1041,34 @@ private struct RulesSettingsView: View {
 private struct AppearanceSettingsView: View {
     @EnvironmentObject private var cloudKitService: CloudKitService
     @Binding var settings: Settings
+    var showsAccent = true
     @State private var selectedCategoryForPalette: DayType?
 
     private let categoryTypes = DayType.allCases
 
     var body: some View {
         Form {
-            Section(
-                header: Text("Erscheinungsbild"),
-                footer: Text("Die Akzentfarbe steuert die App. Schichtkategorien können eigene Pastelltöne erhalten.")) {
-                HStack {
-                    Text("Akzentfarbe")
-                    Spacer()
-                    Menu {
-                        ForEach(ThemeAccent.allCases) { accent in
-                            Button {
-                                settings.themeAccent = accent
-                            } label: {
-                                PayScopeAccentMenuLabel(accent: accent)
+            if showsAccent {
+                Section(
+                    header: Text("Erscheinungsbild"),
+                    footer: Text("Die Akzentfarbe steuert die App. Schichtkategorien können eigene Pastelltöne erhalten.")) {
+                    HStack {
+                        Text("Akzentfarbe")
+                        Spacer()
+                        Menu {
+                            ForEach(ThemeAccent.allCases) { accent in
+                                Button {
+                                    settings.themeAccent = accent
+                                } label: {
+                                    PayScopeAccentMenuLabel(accent: accent)
+                                }
                             }
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            PayScopeAccentSwatch(accent: settings.themeAccent, size: 10)
-                            Text(settings.themeAccent.label)
-                                .foregroundStyle(settings.themeAccent.color.opacity(0.6))
+                        } label: {
+                            HStack(spacing: 8) {
+                                PayScopeAccentSwatch(accent: settings.themeAccent, size: 10)
+                                Text(settings.themeAccent.label)
+                                    .foregroundStyle(settings.themeAccent.color.opacity(0.6))
+                            }
                         }
                     }
                 }
@@ -1057,7 +1114,7 @@ private struct AppearanceSettingsView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .navigationTitle("Erscheinungsbild")
+        .navigationTitle(showsAccent ? "Erscheinungsbild" : "Schichtfarben")
         .onChange(of: settings.themeAccent) { _, _ in
             Task { try? await cloudKitService.saveSettings(settings) }
         }
@@ -1188,7 +1245,7 @@ private struct CalendarSettingsView: View {
             .pickerStyle(.segmented)
         }
         }
-        .navigationTitle("Kalender")
+        .navigationTitle("Kalenderansicht")
     }
 
     private var calendarSummaryDisplayModeFooter: String {
@@ -1304,7 +1361,7 @@ private struct WidgetLiveActivitySettingsView: View {
         Binding(
             get: { settings.effectiveShowLiveActivity },
             set: {
-                settings.showLiveActivity = $0
+                cloudKitService.selectPreference($0, for: \.showLiveActivity, settings: settings)
                 saveAndRefreshWidgets()
             }
         )
@@ -1314,7 +1371,7 @@ private struct WidgetLiveActivitySettingsView: View {
         Binding(
             get: { settings.effectiveLiveActivityShowsUpcomingShift },
             set: {
-                settings.liveActivityShowsUpcomingShift = $0
+                cloudKitService.selectPreference($0, for: \.liveActivityShowsUpcomingShift, settings: settings)
                 saveAndRefreshWidgets()
             }
         )
@@ -1324,7 +1381,7 @@ private struct WidgetLiveActivitySettingsView: View {
         Binding(
             get: { settings.effectiveLiveActivityPauseModeEnabled },
             set: {
-                settings.liveActivityPauseModeEnabled = $0
+                cloudKitService.selectPreference($0, for: \.liveActivityPauseModeEnabled, settings: settings)
                 saveAndRefreshWidgets()
             }
         )
@@ -1334,7 +1391,7 @@ private struct WidgetLiveActivitySettingsView: View {
         Binding(
             get: { settings.effectiveWidgetShowsNextShift },
             set: {
-                settings.widgetShowsNextShift = $0
+                cloudKitService.selectPreference($0, for: \.widgetShowsNextShift, settings: settings)
                 saveAndRefreshWidgets()
             }
         )
@@ -1344,7 +1401,7 @@ private struct WidgetLiveActivitySettingsView: View {
         Binding(
             get: { settings.effectiveWidgetShowsAllDayStatus },
             set: {
-                settings.widgetShowsAllDayStatus = $0
+                cloudKitService.selectPreference($0, for: \.widgetShowsAllDayStatus, settings: settings)
                 saveAndRefreshWidgets()
             }
         )
@@ -2922,7 +2979,7 @@ private struct AppInfoSettingsView: View {
     }
 }
 
-private struct AppInfoSnapshot {
+struct AppInfoSnapshot {
     let appName: String
     let version: String
     let build: String

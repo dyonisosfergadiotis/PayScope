@@ -7,11 +7,20 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		E51111111111111111112001 /* LocalShiftBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111112000 /* LocalShiftBridge.swift */; };
+		E5C1A551C000000000000011 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
+		E5C1A551C000000000000012 /* Shared/PayScopeWidgetSchedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52222222222222222222000 /* Shared/PayScopeWidgetSchedule.swift */; };
+		E5C1A551C000000000000013 /* Notelet in Frameworks */ = {isa = PBXBuildFile; productRef = E539C2C32FB4A8D600E09AE4 /* Notelet */; };
+		E5C1A551C000000000000014 /* FabBar in Frameworks */ = {isa = PBXBuildFile; productRef = E580ADFD2FB1E88C0005C14B /* FabBar */; };
+		E5C1A551C000000000000015 /* CloudKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E5ABAEA32F4DAA0100031FB6 /* CloudKit.framework */; };
 		E51111111111111111111001 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
 		E51111111111111111111002 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
 		E51111111111111111111003 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
 		E51111111111111111111004 /* Shared/PayScopeChangeSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */; };
+		E51111111111111111112001 /* LocalShiftBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = E51111111111111111112000 /* LocalShiftBridge.swift */; };
+		E52222222222222222222001 /* Shared/PayScopeWidgetSchedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52222222222222222222000 /* Shared/PayScopeWidgetSchedule.swift */; };
+		E52222222222222222222002 /* Shared/PayScopeWidgetSchedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52222222222222222222000 /* Shared/PayScopeWidgetSchedule.swift */; };
+		E52222222222222222222003 /* PayScope_Widgets.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52222222222222222222010 /* PayScope_Widgets.swift */; };
+		E52222222222222222222004 /* PayScope_WidgetViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E52222222222222222222020 /* PayScope_WidgetViews.swift */; };
 		E539C2C42FB4A8D600E09AE4 /* Notelet in Frameworks */ = {isa = PBXBuildFile; productRef = E539C2C32FB4A8D600E09AE4 /* Notelet */; };
 		E580ADFE2FB1E88C0005C14B /* FabBar in Frameworks */ = {isa = PBXBuildFile; productRef = E580ADFD2FB1E88C0005C14B /* FabBar */; };
 		E5ABAA5D2F458AC000031FB6 /* WidgetKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E5ABAA5C2F458AC000031FB6 /* WidgetKit.framework */; };
@@ -117,8 +126,13 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		E51111111111111111112000 /* LocalShiftBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalShiftBridge.swift; sourceTree = "<group>"; };
+		E5C1A551C000000000000005 /* PayScope Classic.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "PayScope Classic.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		E5C1A551C000000000000020 /* PayScope Classic.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = "PayScope Classic.entitlements"; sourceTree = "<group>"; };
 		E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/PayScopeChangeSync.swift; sourceTree = SOURCE_ROOT; };
+		E51111111111111111112000 /* LocalShiftBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalShiftBridge.swift; sourceTree = "<group>"; };
+		E52222222222222222222000 /* Shared/PayScopeWidgetSchedule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Shared/PayScopeWidgetSchedule.swift; sourceTree = SOURCE_ROOT; };
+		E52222222222222222222010 /* PayScope_Widgets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PayScope_Widgets.swift; sourceTree = "<group>"; };
+		E52222222222222222222020 /* PayScope_WidgetViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PayScope_WidgetViews.swift; sourceTree = "<group>"; };
 		E5ABA9C22F44731100031FB6 /* PayScope.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PayScope.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		E5ABAA5A2F458AC000031FB6 /* PayScope WidgetsExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "PayScope WidgetsExtension.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E5ABAA5C2F458AC000031FB6 /* WidgetKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WidgetKit.framework; path = System/Library/Frameworks/WidgetKit.framework; sourceTree = SDKROOT; };
@@ -205,6 +219,16 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		E5C1A551C000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E5C1A551C000000000000013 /* Notelet in Frameworks */,
+				E5C1A551C000000000000014 /* FabBar in Frameworks */,
+				E5C1A551C000000000000015 /* CloudKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E5ABA9BF2F44731100031FB6 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -270,8 +294,10 @@
 			isa = PBXGroup;
 			children = (
 				E51111111111111111111000 /* Shared/PayScopeChangeSync.swift */,
+				E52222222222222222222000 /* Shared/PayScopeWidgetSchedule.swift */,
 				E5ABAEA52F4DAAAF00031FB6 /* PayScope WidgetsExtension.entitlements */,
 				E5F142C42FCC646C00D7043B /* PayScope for Mac */,
+				E5C1A551C000000000000020 /* PayScope Classic.entitlements */,
 				E5ABA9C42F44731100031FB6 /* PayScope */,
 				E5CC01022FAAAAAB00000002 /* PayScopeTests */,
 				E5ABAA602F458AC000031FB6 /* PayScope Widgets */,
@@ -287,6 +313,7 @@
 			isa = PBXGroup;
 			children = (
 				E5ABA9C22F44731100031FB6 /* PayScope.app */,
+				E5C1A551C000000000000005 /* PayScope Classic.app */,
 				E5ABAA5A2F458AC000031FB6 /* PayScope WidgetsExtension.appex */,
 				E5AC7DD12F5984D800DFE5DD /* PayScope For Mac.app */,
 				E5CC01072FAAAAAB00000007 /* PayScopeTests.xctest */,
@@ -316,6 +343,8 @@
 				E5FF00132FAAAAAA00000013 /* PayScope_WidgetsBundle.swift */,
 				E5FF00142FAAAAAA00000014 /* PayScope_WidgetsControl.swift */,
 				E5FF00152FAAAAAA00000015 /* PayScope_WidgetsLiveActivity.swift */,
+				E52222222222222222222010 /* PayScope_Widgets.swift */,
+				E52222222222222222222020 /* PayScope_WidgetViews.swift */,
 			);
 			path = "PayScope Widgets";
 			sourceTree = "<group>";
@@ -384,6 +413,30 @@
 			);
 			productName = PayScope;
 			productReference = E5ABA9C22F44731100031FB6 /* PayScope.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E5C1A551C000000000000004 /* PayScope Classic */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E5C1A551C000000000000006 /* Build configuration list for PBXNativeTarget "PayScope Classic" */;
+			buildPhases = (
+				E5C1A551C000000000000001 /* Sources */,
+				E5C1A551C000000000000002 /* Frameworks */,
+				E5C1A551C000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				E5ABA9C42F44731100031FB6 /* PayScope */,
+			);
+			name = "PayScope Classic";
+			packageProductDependencies = (
+				E580ADFD2FB1E88C0005C14B /* FabBar */,
+				E539C2C32FB4A8D600E09AE4 /* Notelet */,
+			);
+			productName = "PayScope Classic";
+			productReference = E5C1A551C000000000000005 /* PayScope Classic.app */;
 			productType = "com.apple.product-type.application";
 		};
 		E5ABAA592F458AC000031FB6 /* PayScope WidgetsExtension */ = {
@@ -525,6 +578,9 @@
 					E5ABA9C12F44731100031FB6 = {
 						CreatedOnToolsVersion = 26.2;
 					};
+					E5C1A551C000000000000004 = {
+						CreatedOnToolsVersion = 26.2;
+					};
 					E5ABAA592F458AC000031FB6 = {
 						CreatedOnToolsVersion = 26.2;
 					};
@@ -565,6 +621,7 @@
 			projectRoot = "";
 			targets = (
 				E5ABA9C12F44731100031FB6 /* PayScope */,
+				E5C1A551C000000000000004 /* PayScope Classic */,
 				E5ABAA592F458AC000031FB6 /* PayScope WidgetsExtension */,
 				E5AC7DD02F5984D800DFE5DD /* PayScope For Mac */,
 				E5CC01062FAAAAAB00000006 /* PayScopeTests */,
@@ -576,6 +633,13 @@
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		E5C1A551C000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E5ABA9C02F44731100031FB6 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -633,11 +697,21 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		E5C1A551C000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E5C1A551C000000000000011 /* Shared/PayScopeChangeSync.swift in Sources */,
+				E5C1A551C000000000000012 /* Shared/PayScopeWidgetSchedule.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		E5ABA9BE2F44731100031FB6 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
 				E51111111111111111111001 /* Shared/PayScopeChangeSync.swift in Sources */,
+				E52222222222222222222001 /* Shared/PayScopeWidgetSchedule.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -648,6 +722,9 @@
 				E5FF00012FAAAAAA00000001 /* PayScope_WidgetsBundle.swift in Sources */,
 				E5FF00022FAAAAAA00000002 /* PayScope_WidgetsControl.swift in Sources */,
 				E5FF00032FAAAAAA00000003 /* PayScope_WidgetsLiveActivity.swift in Sources */,
+				E52222222222222222222002 /* Shared/PayScopeWidgetSchedule.swift in Sources */,
+				E52222222222222222222003 /* PayScope_Widgets.swift in Sources */,
+				E52222222222222222222004 /* PayScope_WidgetViews.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -874,7 +951,46 @@
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = DyonisosFergadiotis.PayScope;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E5C1A551C000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Icon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "PayScope Classic.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 8W4U9DBYVS;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "PayScope-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "PayScope Classic";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "PayScope exportiert deine Schichten in einen eigenen Apple Kalender.";
+				INFOPLIST_KEY_NSCalendarsUsageDescription = "PayScope exportiert deine Schichten in einen eigenen Apple Kalender.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = NO;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -883,9 +999,10 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.6.2;
-				PRODUCT_BUNDLE_IDENTIFIER = DyonisosFergadiotis.PayScope;
+				PRODUCT_BUNDLE_IDENTIFIER = DyonisosFergadiotis.PayScopeClassic;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) PAYSCOPE_CLASSIC";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -915,7 +1032,46 @@
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 2.0.0;
+				PRODUCT_BUNDLE_IDENTIFIER = DyonisosFergadiotis.PayScope;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		E5C1A551C000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = Icon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "PayScope Classic.entitlements";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 8W4U9DBYVS;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "PayScope-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "PayScope Classic";
+				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.finance";
+				INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = "PayScope exportiert deine Schichten in einen eigenen Apple Kalender.";
+				INFOPLIST_KEY_NSCalendarsUsageDescription = "PayScope exportiert deine Schichten in einen eigenen Apple Kalender.";
+				INFOPLIST_KEY_NSSupportsLiveActivities = NO;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown";
 				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
@@ -924,9 +1080,10 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.6.2;
-				PRODUCT_BUNDLE_IDENTIFIER = DyonisosFergadiotis.PayScope;
+				PRODUCT_BUNDLE_IDENTIFIER = DyonisosFergadiotis.PayScopeClassic;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) PAYSCOPE_CLASSIC";
 				SWIFT_APPROACHABLE_CONCURRENCY = YES;
 				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -954,7 +1111,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.6.2;
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "DyonisosFergadiotis.PayScope.PayScope-Widgets";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -985,7 +1142,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.6.2;
+				MARKETING_VERSION = 2.0.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "DyonisosFergadiotis.PayScope.PayScope-Widgets";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -1345,6 +1502,15 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		E5C1A551C000000000000006 /* Build configuration list for PBXNativeTarget "PayScope Classic" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E5C1A551C000000000000007 /* Debug */,
+				E5C1A551C000000000000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		E5ABA9BD2F44731100031FB6 /* Build configuration list for PBXProject "PayScope" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (

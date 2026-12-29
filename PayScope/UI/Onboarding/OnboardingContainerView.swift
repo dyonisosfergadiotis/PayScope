@@ -74,7 +74,7 @@ struct OnboardingContainerView: View {
             Text("Dein Bruttobetrag bildet die Grundlage für deine Verdienstübersicht.").foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 TextField("0,00", text: $amount).keyboardType(.decimalPad).focused($editing)
-                    .font(.system(size: 56, weight: .semibold, design: .rounded)).minimumScaleFactor(0.5)
+                    .payScopeFont(size: 56, weight: .semibold, relativeTo: .largeTitle).minimumScaleFactor(0.5)
                     .accessibilityLabel("Bruttobetrag in Euro")
                 Text("€").font(.title).foregroundStyle(.secondary)
             }.padding(.vertical, 24)
@@ -154,7 +154,7 @@ struct OnboardingContainerView: View {
                 for (key, value) in [("push.enabled", push as Any), ("push.reminders", push as Any), ("push.live", (push ? "shift" : "off") as Any), ("push.minutes", 15 as Any)] {
                     UserDefaults.standard.set(value, forKey: key); service.savePreference(key)
                 }
-                settings.showLiveActivity = push
+                cloud.selectPreference(push, for: \.showLiveActivity, settings: settings)
                 if push { await service.requestPermission() }
                 service.changed(); step += 1
             } else {

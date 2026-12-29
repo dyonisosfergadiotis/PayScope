@@ -144,7 +144,7 @@ struct FeatureSplashSheetView: View {
     @State private var currentPage = 0
     @State private var pageDirection = 1
 
-    private let cardAnimation = Animation.easeInOut(duration: 0.18)
+    private var cardAnimation: Animation { PayScopeMotion.quick(reduceMotion: reduceMotion) }
 
     private var currentCard: FeatureSplashCard? {
         guard cards.indices.contains(currentPage) else { return nil }
@@ -192,7 +192,7 @@ struct FeatureSplashSheetView: View {
                         finish()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(.subheadline, design: .rounded).weight(.bold))
+                            .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     }
                     .accessibilityLabel("Schließen")
                 }
@@ -266,14 +266,14 @@ private struct FeatureSplashCardView: View {
         VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .center, spacing: 12) {
                 Image(systemName: card.rows.first?.symbolSystemName ?? "sparkles")
-                    .font(.system(size: 22, weight: .black, design: .rounded))
+                    .font(.system(size: 22, weight: .semibold, design: .rounded))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle(accent)
                     .frame(width: 44, height: 44)
                     .payScopeLiquidGlassIcon(accent: accent, tintOpacity: 0.12, shadowOpacity: 0.06)
 
                 Text(card.title)
-                    .font(.system(.title2, design: .rounded).weight(.black))
+                    .font(.system(.title2, design: .rounded).weight(.bold))
                     .lineLimit(2)
                     .minimumScaleFactor(0.82)
             }
@@ -303,7 +303,7 @@ private struct FeatureSplashRowView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: row.symbolSystemName)
-                .font(.system(.subheadline, design: .rounded).weight(.black))
+                .font(.system(.subheadline, design: .rounded).weight(.semibold))
                 .foregroundStyle(accent)
                 .frame(width: 30, height: 30)
                 .background(
@@ -313,7 +313,7 @@ private struct FeatureSplashRowView: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.title)
-                    .font(.system(.subheadline, design: .rounded).weight(.bold))
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     .foregroundStyle(.primary)
 
                 Text(row.description)

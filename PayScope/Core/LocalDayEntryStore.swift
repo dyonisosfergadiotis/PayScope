@@ -9,7 +9,7 @@ import Combine
 // Replace the bridging with your concrete types if needed.
 
 // MARK: - Minimal mirrors used for persistence
-fileprivate struct CachedEntry: Codable, Equatable {
+nonisolated fileprivate struct CachedEntry: Codable, Equatable {
     var date: Date
     // Explicit components to avoid timezone drift when keying and calendar display
     var year: Int
@@ -27,7 +27,7 @@ fileprivate struct CachedEntry: Codable, Equatable {
     var lastModified: Date
 }
 
-fileprivate struct LegacyCachedEntry: Codable, Equatable {
+nonisolated fileprivate struct LegacyCachedEntry: Codable, Equatable {
     var date: Date
     var typeRaw: String
     var notes: String
@@ -41,7 +41,7 @@ fileprivate struct LegacyCachedEntry: Codable, Equatable {
     var lastModified: Date?
 }
 
-struct LocalDeletionTombstone: Codable, Equatable {
+nonisolated struct LocalDeletionTombstone: Codable, Equatable {
     var date: Date
     var lastModified: Date
 }
@@ -61,23 +61,24 @@ final class LocalDayEntryStore: ObservableObject {
     static let shared = LocalDayEntryStore()
     let objectWillChange = ObservableObjectPublisher()
 
-    private let queue = DispatchQueue(label: "LocalDayEntryStore.queue")
-    private let fileManager = FileManager.default
-    private let directoryURL: URL
+    nonisolated private let queue = DispatchQueue(label: "LocalDayEntryStore.queue")
+    // FileManager.default is thread-safe.
+    nonisolated(unsafe) private let fileManager = FileManager.default
+    nonisolated private let directoryURL: URL
 
-    private let isoEncoder: JSONEncoder = {
+    nonisolated private let isoEncoder: JSONEncoder = {
         let enc = JSONEncoder()
         enc.dateEncodingStrategy = .iso8601
         return enc
     }()
 
-    private let isoDecoder: JSONDecoder = {
+    nonisolated private let isoDecoder: JSONDecoder = {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         return dec
     }()
 
-    private let legacyDecoder: JSONDecoder = {
+    nonisolated private let legacyDecoder: JSONDecoder = {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .deferredToDate // supports numeric dates from older cache
         return dec
@@ -117,6 +118,17 @@ final class LocalDayEntryStore: ObservableObject {
     func loadAll(in interval: DateInterval) -> [DayEntry] {
         let cached: [CachedEntry] = queue.sync {
             loadAllCached(in: interval).filter { !isSuppressedByDeletionTombstone($0) }
+        }
+        return cached.compactMap { Self.toDayEntry($0) }
+    }
+
+    /// Reads and decodes on the store's queue, so scrolling never waits for files.
+    func loadAllInBackground(in interval: DateInterval? = nil) async -> [DayEntry] {
+        let cached: [CachedEntry] = await withCheckedContinuation { continuation in
+            queue.async {
+                let source = interval.map { self.loadAllCached(in: $0) } ?? self.loadAllCached()
+                continuation.resume(returning: source.filter { !self.isSuppressedByDeletionTombstone($0) })
+            }
         }
         return cached.compactMap { Self.toDayEntry($0) }
     }
@@ -206,6 +218,19 @@ final class LocalDayEntryStore: ObservableObject {
         }
         if notify && !changedDays.isEmpty {
             notifyChange(changedDays: changedDays)
+        }
+    }
+
+    /// Stores fetched entries without blocking the caller or posting a change.
+    /// Later reads use the same serial queue and therefore see the result.
+    func upsertManyInBackground(_ entries: [DayEntry]) {
+        guard !entries.isEmpty else { return }
+        let cached = entries.map { Self.toCached($0) }
+        queue.async {
+            for entry in cached where !self.isSuppressedByDeletionTombstone(entry) {
+                self.upsertCached(entry)
+                self.clearDeletionTombstoneIfPresent(for: entry.date)
+            }
         }
     }
 
@@ -301,15 +326,15 @@ final class LocalDayEntryStore: ObservableObject {
         }
     }
 
-    private func fileURL(forKey key: String) -> URL {
+    nonisolated private func fileURL(forKey key: String) -> URL {
         directoryURL.appendingPathComponent("\(key).json")
     }
 
-    private func tombstoneFileURL(forKey key: String) -> URL {
+    nonisolated private func tombstoneFileURL(forKey key: String) -> URL {
         directoryURL.appendingPathComponent("deleted-\(key).json")
     }
 
-    private func loadAllCached() -> [CachedEntry] {
+    nonisolated private func loadAllCached() -> [CachedEntry] {
         guard let files = try? fileManager.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil) else { return [] }
         var result: [CachedEntry] = []
         for url in files where url.pathExtension == "json" && !url.lastPathComponent.hasPrefix("deleted-") {
@@ -324,7 +349,7 @@ final class LocalDayEntryStore: ObservableObject {
         return result.sorted { $0.date < $1.date }
     }
 
-    private func loadAllCached(in interval: DateInterval) -> [CachedEntry] {
+    nonisolated private func loadAllCached(in interval: DateInterval) -> [CachedEntry] {
         guard let files = try? fileManager.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil) else {
             return []
         }
@@ -381,7 +406,7 @@ final class LocalDayEntryStore: ObservableObject {
     }
 
     @discardableResult
-    private func upsertCached(_ incoming: CachedEntry) -> Bool {
+    nonisolated private func upsertCached(_ incoming: CachedEntry) -> Bool {
         let key = Self.key(for: incoming.date)
         let url = fileURL(forKey: key)
         var final = incoming
@@ -407,7 +432,7 @@ final class LocalDayEntryStore: ObservableObject {
     }
 
     @discardableResult
-    private func clearDeletionTombstoneIfPresent(for day: Date) -> Bool {
+    nonisolated private func clearDeletionTombstoneIfPresent(for day: Date) -> Bool {
         var removed = false
         for key in Self.tombstoneCandidateKeys(for: day) {
             let url = tombstoneFileURL(forKey: key)
@@ -419,7 +444,7 @@ final class LocalDayEntryStore: ObservableObject {
         return removed
     }
 
-    private func deletionTimestampIfPresent(for day: Date) -> Date? {
+    nonisolated private func deletionTimestampIfPresent(for day: Date) -> Date? {
         var newest: Date?
         for key in Self.tombstoneCandidateKeys(for: day) {
             let url = tombstoneFileURL(forKey: key)
@@ -435,7 +460,7 @@ final class LocalDayEntryStore: ObservableObject {
         return newest
     }
 
-    private func isSuppressedByDeletionTombstone(_ cached: CachedEntry) -> Bool {
+    nonisolated private func isSuppressedByDeletionTombstone(_ cached: CachedEntry) -> Bool {
         guard let deletedAt = deletionTimestampIfPresent(for: cached.date) else {
             return false
         }
@@ -443,7 +468,7 @@ final class LocalDayEntryStore: ObservableObject {
     }
 
     // Last-Write-Wins on entry level: prefer newer lastModified.
-    private func merge(local: CachedEntry, remote: CachedEntry) -> CachedEntry {
+    nonisolated private func merge(local: CachedEntry, remote: CachedEntry) -> CachedEntry {
         // If dates differ in local timezone day, prefer remote's date field (but keys are per day).
         if remote.lastModified >= local.lastModified {
             return remote
@@ -454,7 +479,7 @@ final class LocalDayEntryStore: ObservableObject {
 
     // MARK: - Keying helpers
     // Builds a key from the local civil day (used when callers pass a UI-selected local date)
-    private static func keyFromLocalDay(_ date: Date) -> String {
+    nonisolated private static func keyFromLocalDay(_ date: Date) -> String {
         let cal = Calendar.current
         let comps = cal.dateComponents([.year, .month, .day], from: date)
         let y = comps.year ?? 0
@@ -464,7 +489,7 @@ final class LocalDayEntryStore: ObservableObject {
     }
     
     // Note: keys are UTC-normalized to avoid timezone drift.
-    private static func key(for date: Date) -> String {
+    nonisolated private static func key(for date: Date) -> String {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(secondsFromGMT: 0)!
         let start = utc.startOfDay(for: date)
@@ -488,14 +513,14 @@ final class LocalDayEntryStore: ObservableObject {
     }
 
     // Map a local civil day to UTC midnight of the same Y-M-D.
-    private static func utcDateForLocalCivilDay(_ date: Date) -> Date {
+    nonisolated private static func utcDateForLocalCivilDay(_ date: Date) -> Date {
         let localComps = Calendar.current.dateComponents([.year, .month, .day], from: date)
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(secondsFromGMT: 0)!
         return utc.date(from: localComps) ?? date.startOfDayUTC()
     }
 
-    private static func tombstoneCandidateKeys(for day: Date) -> [String] {
+    nonisolated private static func tombstoneCandidateKeys(for day: Date) -> [String] {
         let candidates = [
             key(for: utcDateForLocalCivilDay(day)),
             keyFromLocalDay(day)
@@ -515,7 +540,7 @@ final class LocalDayEntryStore: ObservableObject {
         return entry.date.isSameLocalDay(as: localDay)
     }
 
-    private static func fromLegacy(_ legacy: LegacyCachedEntry) -> CachedEntry {
+    nonisolated private static func fromLegacy(_ legacy: LegacyCachedEntry) -> CachedEntry {
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(secondsFromGMT: 0)!
         let start = utc.startOfDay(for: legacy.date)

@@ -13,6 +13,8 @@ final class PayScopeChangeSync: ObservableObject {
     private let logger = Logger(subsystem: "PayScope", category: "ChangeSync")
     private var registration: Task<Void, Error>?
     private var reload: (@MainActor () async -> Bool)?
+    /// False while the app runs without UI, e.g. launched by a push.
+    var hasReloadConsumer: Bool { reload != nil }
     private var refreshTask: Task<Bool, Never>?
     private var pending = false
     @Published private(set) var subscriptionError: String?

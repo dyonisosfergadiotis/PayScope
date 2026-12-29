@@ -40,37 +40,11 @@ struct StatsTabView: View {
         case subtitle
     }
 
-    private struct StatsBestDay: Sendable {
-        let date: Date
-        let seconds: Int
-    }
-
-    private struct StatsDayTypeBreakdownValue: Sendable {
-        let type: DayType
-        let count: Int
-        let seconds: Int
-    }
-
     private struct StatsDerivedSnapshot: Sendable {
         var key: String
-        var monthSummary: TotalsSummary
-        var activeDaysCount: Int
-        var bestDay: StatsBestDay?
-        var yearPayPoints: [MonthPayPoint]
-        var yearAverageMonthlyCents: Int
-        var dayTypeBreakdown: [StatsDayTypeBreakdownValue]
-        var monthDailyPoints: [MonthDailyPoint]
+        var overview: StatsMonthOverview
 
-        static let empty = StatsDerivedSnapshot(
-            key: "",
-            monthSummary: TotalsSummary(),
-            activeDaysCount: 0,
-            bestDay: nil,
-            yearPayPoints: [],
-            yearAverageMonthlyCents: 0,
-            dayTypeBreakdown: [],
-            monthDailyPoints: []
-        )
+        static let empty = StatsDerivedSnapshot(key: "", overview: StatsMonthOverview())
     }
 
     @EnvironmentObject private var cloudKitService: CloudKitService
@@ -80,13 +54,15 @@ struct StatsTabView: View {
     var isActive: Bool = true
 
     @State private var entries: [DayEntry] = []
-    @State private var isLoadingData = false
+    /// The range `entries` covers; nil until the local entries have been read.
+    @State private var loadedInterval: DateInterval?
     @State private var showMonthYearPicker = false
     @State private var selectedContentMode: StatsContentMode = .pay
     @State private var modeSelectionFeedbackTrigger = 0
     @State private var derivedSnapshot = StatsDerivedSnapshot.empty
     @State private var derivedSnapshotTask: Task<Void, Never>?
     @State private var pendingDerivedSnapshotKey = ""
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var statsModeNamespace
 
     private let localStore = LocalDayEntryStore.shared
@@ -111,7 +87,10 @@ struct StatsTabView: View {
                         statsModeRail
                     }
 
-                    statsContent
+                    // Skipping the zero state avoids building and animating every card twice.
+                    if effectiveContentMode == .timeAccount || !derivedSnapshot.key.isEmpty {
+                        statsContent
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 18)
@@ -144,6 +123,7 @@ struct StatsTabView: View {
             await loadData()
         }
         .task(id: statsDerivedSnapshotKey) {
+            guard !statsDerivedSnapshotKey.isEmpty else { return }
             scheduleStatsDerivedSnapshotRecompute(key: statsDerivedSnapshotKey)
         }
         .onChange(of: includesTimeAccount) { _, includesTimeAccount in
@@ -164,12 +144,16 @@ struct StatsTabView: View {
     }
 
     private var dataLoadTaskKey: String {
-        "\(referenceMonth.startOfMonthLocal().timeIntervalSinceReferenceDate)-active-\(isActive)"
+        let interval = statsLoadInterval
+        return "\(interval.start.timeIntervalSinceReferenceDate)-\(interval.end.timeIntervalSinceReferenceDate)-active-\(isActive)"
     }
 
     private var statsDerivedSnapshotKey: String {
+        guard loadedInterval == statsLoadInterval else { return "" }
         var hasher = Hasher()
         hasher.combine(referenceMonth.startOfMonthLocal().timeIntervalSinceReferenceDate)
+        // The running month grows with each day.
+        hasher.combine(Date().startOfDayLocal())
         hasher.combine(dayEntriesSignature(entries))
         hasher.combine(statsCalculationSettingsSignature)
         return String(hasher.finalize())
@@ -206,11 +190,13 @@ struct StatsTabView: View {
 
         derivedSnapshotTask = Task { @MainActor in
             let snapshot = await Task.detached(priority: .userInitiated) {
-                Self.makeStatsDerivedSnapshot(
+                StatsDerivedSnapshot(
                     key: key,
-                    entries: entrySnapshots,
-                    settings: settingsSnapshot,
-                    referenceMonth: referenceMonthStart
+                    overview: StatsMonthOverview.make(
+                        month: referenceMonthStart,
+                        entries: entrySnapshots,
+                        settings: settingsSnapshot
+                    )
                 )
             }.value
 
@@ -220,134 +206,19 @@ struct StatsTabView: View {
         }
     }
 
-    nonisolated private static func makeStatsDerivedSnapshot(
-        key: String,
-        entries: [CalculationInputSnapshot],
-        settings: CalculationSettingsSnapshot,
-        referenceMonth: Date
-    ) -> StatsDerivedSnapshot {
-        let calendar = Calendar.current
-        let monthRange = calendar.dateInterval(of: .month, for: referenceMonth)
-            ?? DateInterval(start: referenceMonth, duration: 24 * 60 * 60)
-        let monthEnd = monthRange.end.addingTimeInterval(-1)
-        let monthEntries = entries
-            .filter(\.isRealTrackedDay)
-            .filter { $0.date >= monthRange.start && $0.date < monthRange.end }
-            .sorted { $0.date < $1.date }
-
-        var context = CalculationService(calendar: calendar).makeContext(
-            entrySnapshots: entries,
-            settingsSnapshot: settings,
-            calendar: calendar
-        )
-
-        let monthSummary = context.periodSummary(from: monthRange.start, to: monthEnd)
-        let monthSecondsByDate = monthEntrySecondsByDate(monthEntries, context: &context, calendar: calendar)
-        let activeDaysCount = monthSecondsByDate.values.filter { $0 > 0 }.count
-        let bestDay = monthSecondsByDate
-            .filter { $0.value > 0 }
-            .max { $0.value < $1.value }
-            .map { StatsBestDay(date: $0.key, seconds: $0.value) }
-
-        let yearPayPoints = yearPayPoints(
-            referenceMonth: referenceMonth,
-            context: &context,
-            calendar: calendar
-        )
-        let yearAverageMonthlyCents: Int = {
-            guard !yearPayPoints.isEmpty else { return 0 }
-            let total = yearPayPoints.reduce(0) { $0 + $1.cents }
-            return Int((Double(total) / Double(yearPayPoints.count)).rounded())
-        }()
-
-        let dayTypeBreakdown = DayType.allCases.compactMap { type -> StatsDayTypeBreakdownValue? in
-            let typedEntries = monthEntries.filter { $0.type == type }
-            let seconds = typedEntries.reduce(0) { total, entry in
-                let day = entry.date.startOfDayLocal(calendar: calendar)
-                return total + max(0, monthSecondsByDate[day] ?? 0)
-            }
-            guard !typedEntries.isEmpty || seconds > 0 else { return nil }
-            return StatsDayTypeBreakdownValue(type: type, count: typedEntries.count, seconds: seconds)
-        }
-
-        let monthDailyPoints = monthEntries.compactMap { entry -> MonthDailyPoint? in
-            let day = entry.date.startOfDayLocal(calendar: calendar)
-            guard let seconds = monthSecondsByDate[day] else { return nil }
-            return MonthDailyPoint(date: entry.date, hours: Double(seconds) / 3600.0)
-        }
-
-        return StatsDerivedSnapshot(
-            key: key,
-            monthSummary: monthSummary,
-            activeDaysCount: activeDaysCount,
-            bestDay: bestDay,
-            yearPayPoints: yearPayPoints,
-            yearAverageMonthlyCents: yearAverageMonthlyCents,
-            dayTypeBreakdown: dayTypeBreakdown,
-            monthDailyPoints: monthDailyPoints
-        )
-    }
-
-    nonisolated private static func monthEntrySecondsByDate(
-        _ monthEntries: [CalculationInputSnapshot],
-        context: inout CalculationContext,
-        calendar: Calendar
-    ) -> [Date: Int] {
-        var values: [Date: Int] = [:]
-        for entry in monthEntries {
-            let result = context.dayComputation(for: entry)
-            switch result {
-            case let .ok(seconds, _), let .warning(seconds, _, _):
-                values[entry.date.startOfDayLocal(calendar: calendar)] = seconds
-            case .error:
-                continue
-            }
-        }
-        return values
-    }
-
-    nonisolated private static func yearPayPoints(
-        referenceMonth: Date,
-        context: inout CalculationContext,
-        calendar: Calendar
-    ) -> [MonthPayPoint] {
-        guard let yearInterval = calendar.dateInterval(of: .year, for: referenceMonth) else {
-            return []
-        }
-
-        return (0..<12).compactMap { offset in
-            guard let monthStart = calendar.date(byAdding: .month, value: offset, to: yearInterval.start) else {
-                return nil
-            }
-            let monthEnd = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
-            let summary = context.periodSummary(from: monthStart, to: monthEnd.addingTimeInterval(-1))
-            return MonthPayPoint(
-                monthStart: monthStart,
-                cents: summary.totalCents,
-                isHighlighted: calendar.isDate(monthStart, equalTo: referenceMonth, toGranularity: .month)
-            )
-        }
-    }
-
     @ViewBuilder
     private var statsContent: some View {
         switch effectiveContentMode {
         case .pay:
-            VStack(spacing: 18) {
-                monthFocusCard
-                statsCards
-                dayTypeBreakdownCard
-                yearPayChartCard
-                monthDailyChartCard
-            }
-            .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+            monthOverview
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
         case .timeAccount:
             HoursAccountTabView(
                 settings: settings,
                 referenceMonth: $referenceMonth,
                 presentation: .embedded
             )
-            .transition(.opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
+            .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985, anchor: .top)))
         }
     }
 
@@ -376,7 +247,7 @@ struct StatsTabView: View {
 
         return Button {
             guard selectedContentMode != mode else { return }
-            withAnimation(.smooth(duration: 0.28, extraBounce: 0.12)) {
+            withAnimation(PayScopeMotion.standard(reduceMotion: reduceMotion)) {
                 selectedContentMode = mode
             }
             modeSelectionFeedbackTrigger += 1
@@ -389,14 +260,17 @@ struct StatsTabView: View {
                             Capsule(style: .continuous)
                                 .stroke(settings.themeAccent.color.opacity(0.16), lineWidth: 0.8)
                         )
-                        .matchedGeometryEffect(id: "stats-mode-selection", in: statsModeNamespace)
+                        .matchedGeometryEffect(
+                            id: reduceMotion ? "stats-mode-\(mode.id)" : "stats-mode-selection",
+                            in: statsModeNamespace
+                        )
                 }
 
                 HStack(spacing: 7) {
                     Image(systemName: mode.icon)
-                        .font(.system(.caption, design: .rounded).weight(.black))
+                        .font(.system(.caption, design: .rounded).weight(.semibold))
                     Text(mode.title)
-                        .font(.system(.subheadline, design: .rounded).weight(.bold))
+                        .font(.system(.subheadline, design: .rounded).weight(.semibold))
                 }
                 .foregroundStyle(isSelected ? settings.themeAccent.color : .secondary)
                 .lineLimit(1)
@@ -419,62 +293,33 @@ struct StatsTabView: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var monthRange: DateInterval {
-        Calendar.current.dateInterval(of: .month, for: referenceMonth) ?? DateInterval(start: referenceMonth, end: referenceMonth)
+    private var overview: StatsMonthOverview {
+        derivedSnapshot.overview
     }
 
+    private var previousMonth: Date {
+        let monthStart = referenceMonth.startOfMonthLocal()
+        return Calendar.current.date(byAdding: .month, value: -1, to: monthStart) ?? monthStart
+    }
+
+    /// The month and the one before it, plus the weeks credited days refer to.
     private var statsLoadInterval: DateInterval {
-        guard let yearInterval = Calendar.current.dateInterval(of: .year, for: referenceMonth) else {
-            return monthRange
-        }
+        let monthEnd = Calendar.current.dateInterval(of: .month, for: referenceMonth)?.end ?? referenceMonth
         return DateInterval(
-            start: yearInterval.start.addingDays(-7 * settings.vacationLookbackCount),
-            end: yearInterval.end
+            start: previousMonth.addingDays(-7 * settings.vacationLookbackCount),
+            end: monthEnd
         )
     }
 
-    private var monthSummary: TotalsSummary {
-        derivedSnapshot.monthSummary
-    }
-
-    private var monthDays: Int {
-        max(1, Calendar.current.range(of: .day, in: .month, for: referenceMonth)?.count ?? 30)
-    }
-
-    private var averageSecondsPerDay: Int {
-        Int((Double(monthSummary.totalSeconds) / Double(monthDays)).rounded())
-    }
-
-    private var averageSecondsPerWeek: Int {
-        Int((Double(monthSummary.totalSeconds) / Double(monthDays) * 7.0).rounded())
-    }
-
-    private var averageSecondsPerActiveDay: Int {
-        guard activeDaysCount > 0 else { return 0 }
-        return Int((Double(monthSummary.totalSeconds) / Double(activeDaysCount)).rounded())
-    }
-
-    private var averageCentsPerActiveDay: Int {
-        guard activeDaysCount > 0 else { return 0 }
-        return Int((Double(monthSummary.totalCents) / Double(activeDaysCount)).rounded())
-    }
-
-    private var activeDaysCount: Int {
-        derivedSnapshot.activeDaysCount
+    private var weeklyTargetSeconds: Int? {
+        guard let target = settings.weeklyTargetSeconds, target > 0 else { return nil }
+        return target
     }
 
     private var monthTargetSeconds: Int? {
-        guard let weeklyTarget = settings.weeklyTargetSeconds, weeklyTarget > 0 else { return nil }
-        return Int((Double(weeklyTarget) / 7.0 * Double(monthDays)).rounded())
-    }
-
-    private var monthTargetProgress: Double? {
-        guard let target = monthTargetSeconds, target > 0 else { return nil }
-        return min(1, Double(monthSummary.totalSeconds) / Double(target))
-    }
-
-    private var bestDay: (date: Date, seconds: Int)? {
-        derivedSnapshot.bestDay.map { (date: $0.date, seconds: $0.seconds) }
+        weeklyTargetSeconds.map {
+            Int((Double($0) / 7.0 * Double(overview.daysInMonth)).rounded())
+        }
     }
 
     private var monthTitle: String {
@@ -491,92 +336,96 @@ struct StatsTabView: View {
         return min(currentYear, referenceYear) - 25...max(currentYear, referenceYear) + 25
     }
 
-    private var yearPayPoints: [MonthPayPoint] {
-        derivedSnapshot.yearPayPoints
-    }
+    private var monthOverview: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            monthTotal
 
-    private var yearAverageMonthlyCents: Int {
-        derivedSnapshot.yearAverageMonthlyCents
-    }
-
-    private var monthFocusCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Monatssumme")
-                        .font(.system(.subheadline, design: .rounded).weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
-                    Text(PayScopeFormatters.currencyString(cents: monthSummary.totalCents))
-                        .font(.system(.largeTitle, design: .rounded).weight(.black))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.68)
-                        .payScopeNumericTransition(value: monthSummary.totalCents)
-                }
-
-                Spacer(minLength: 8)
-
-                Image(systemName: "chart.line.uptrend.xyaxis")
-                    .font(.system(.title2, design: .rounded).weight(.black))
-                    .foregroundStyle(settings.themeAccent.color)
-                    .frame(width: 48, height: 48)
-                    .payScopeLiquidGlassIcon(
-                        accent: settings.themeAccent.color,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                        tintOpacity: 0.12,
-                        shadowOpacity: 0.06
-                    )
-            }
-
-            HStack(spacing: 10) {
-                focusPill(
-                    icon: "clock.fill",
-                    value: PayScopeFormatters.hoursString(seconds: monthSummary.totalSeconds),
-                    label: "Stunden"
-                )
-                focusPill(
-                    icon: "calendar.badge.checkmark",
-                    value: "\(activeDaysCount)",
-                    label: "Tage"
+            if overview.payPoints.contains(where: { $0.cents > 0 })
+                || overview.previousPayPoints.contains(where: { $0.cents > 0 }) {
+                StatsPayCourse(
+                    overview: overview,
+                    monthName: StatsFormatters.monthName.string(from: referenceMonth),
+                    previousMonthName: StatsFormatters.monthName.string(from: previousMonth),
+                    accent: settings.themeAccent.color
                 )
             }
 
-            if let monthTargetSeconds, let monthTargetProgress {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Monatsziel")
-                            .font(.system(.caption, design: .rounded).weight(.bold))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text("\(Int((monthTargetProgress * 100).rounded()))% · \(PayScopeFormatters.hoursString(seconds: monthTargetSeconds))")
-                            .font(.system(.caption, design: .rounded).weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .payScopeNumericTransition(value: Int((monthTargetProgress * 100).rounded()))
-                    }
+            Divider()
 
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule()
-                                .fill(settings.themeAccent.color.opacity(0.13))
-                            Capsule()
-                                .fill(settings.themeAccent.color)
-                                .frame(width: max(10, proxy.size.width * monthTargetProgress))
-                        }
-                    }
-                    .frame(height: 10)
-                }
-            }
+            StatsWeekBars(
+                weeks: overview.weeks,
+                targetSeconds: weeklyTargetSeconds,
+                accent: settings.themeAccent.color
+            )
+
+            monthFacts
         }
-        .padding(20)
-        .payScopePureGlassSurface(
-            accent: settings.themeAccent.color,
-            cornerRadius: 28,
-            tintOpacity: 0.07,
-            shadowOpacity: 0.09,
-            isInteractive: false
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var monthTotal: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(PayScopeFormatters.currencyString(cents: overview.totalCents))
+                .payScopeFont(size: 48, weight: .bold, relativeTo: .largeTitle)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .payScopeNumericTransition(value: overview.totalCents)
+            Text(comparisonText)
+                .font(.system(.callout, design: .rounded))
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private var comparisonText: String {
+        guard overview.activeDays > 0 || overview.totalCents > 0 else {
+            return "Noch keine Einträge in diesem Monat"
+        }
+        guard let comparison = overview.comparison else {
+            return "\(overview.activeDays) \(overview.activeDays == 1 ? "Tag" : "Tage") mit Einträgen"
+        }
+        let previousName = StatsFormatters.monthName.string(from: previousMonth)
+        let range = comparison.throughDay.map { " bis zum \($0)." } ?? ""
+        let amount = StatsFormatters.wholeCurrencyString(cents: abs(comparison.differenceCents))
+        if comparison.differenceCents == 0 {
+            return "Genauso viel wie im \(previousName)\(range)"
+        }
+        return "\(amount) \(comparison.differenceCents > 0 ? "mehr" : "weniger") als im \(previousName)\(range)"
+    }
+
+    private var monthFacts: some View {
+        HStack(alignment: .top, spacing: 16) {
+            if let monthTargetSeconds, monthTargetSeconds > 0 {
+                let remaining = monthTargetSeconds - overview.totalSeconds
+                let percent = Int((Double(overview.totalSeconds) / Double(monthTargetSeconds) * 100).rounded())
+                fact(value: "\(percent) %", label: "vom Monatsziel")
+                fact(
+                    value: StatsFormatters.hours(abs(remaining)),
+                    label: remaining > 0 ? "fehlen noch" : "über dem Ziel"
+                )
+            } else {
+                fact(value: StatsFormatters.hours(overview.totalSeconds), label: "Stunden")
+                fact(value: "\(overview.activeDays)", label: overview.activeDays == 1 ? "Tag" : "Tage")
+            }
+            fact(value: StatsFormatters.hours(overview.averageSecondsPerDay), label: "Ø pro Tag")
+        }
+    }
+
+    private func fact(value: String, label: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value)
+                .font(.system(.title3, design: .rounded).weight(.bold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .payScopeNumericTransition(value: value)
+            Text(label)
+                .font(.system(.footnote, design: .rounded))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private var statsLargeTitle: some View {
@@ -629,9 +478,9 @@ struct StatsTabView: View {
     private func monthSelectorFont(style: MonthSelectorStyle) -> Font {
         switch style {
         case .largeTitle:
-            return .system(.subheadline, design: .rounded).weight(.bold)
+            return .system(.subheadline, design: .rounded).weight(.semibold)
         case .subtitle:
-            return .system(.caption, design: .rounded).weight(.semibold)
+            return .system(.caption, design: .rounded).weight(.regular)
         }
     }
 
@@ -644,275 +493,37 @@ struct StatsTabView: View {
         }
     }
 
-    private func focusPill(icon: String, value: String, label: String) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: icon)
-                .font(.system(.caption, design: .rounded).weight(.black))
-                .foregroundStyle(settings.themeAccent.color)
-                .frame(width: 28, height: 28)
-                .payScopeLiquidGlassIcon(accent: settings.themeAccent.color, tintOpacity: 0.12, shadowOpacity: 0.06)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(value)
-                    .font(.system(.headline, design: .rounded).weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                    .payScopeNumericTransition(value: value)
-                Text(label)
-                    .font(.system(.caption2, design: .rounded).weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .payScopePureGlassSurface(
-            accent: settings.themeAccent.color,
-            cornerRadius: 18,
-            tintOpacity: 0.045,
-            shadowOpacity: 0.025,
-            isInteractive: false
-        )
-    }
-
-    private var statsCards: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
-            metricCard(
-                title: PayScopeFormatters.currencyString(cents: averageCentsPerActiveDay),
-                value: PayScopeFormatters.hoursString(seconds: averageSecondsPerActiveDay),
-                footnote: "Ø pro Schicht",
-                icon: "timer",
-                tint: settings.themeAccent.color
-            )
-            metricCard(
-                title: PayScopeFormatters.hoursString(seconds: averageSecondsPerWeek),
-                value: PayScopeFormatters.hoursString(seconds: averageSecondsPerDay),
-                footnote: "Ø pro Woche",
-                icon: "calendar",
-                tint: .teal
-            )
-            metricCard(
-                title: "",
-                value: PayScopeFormatters.currencyString(cents: yearAverageMonthlyCents),
-                footnote: "Jahresschnitt",
-                icon: "chart.bar.fill",
-                tint: .indigo
-            )
-            if let bestDay {
-                metricCard(
-                    title: PayScopeFormatters.day.string(from: bestDay.date),
-                    value: PayScopeFormatters.hoursString(seconds: bestDay.seconds),
-                    footnote: "Stärkster Tag",
-                    icon: "sparkles",
-                    tint: .orange
-                )
-            } else {
-                metricCard(
-                    title: "Stärkster Tag",
-                    value: "-",
-                    footnote: "Noch keine Daten",
-                    icon: "sparkles",
-                    tint: .orange
-                )
-            }
-        }
-    }
-
-    private func metricCard(title: String, value: String, footnote: String, icon: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(.subheadline, design: .rounded).weight(.black))
-                .foregroundStyle(tint)
-                .frame(width: 34, height: 34)
-                .payScopeLiquidGlassIcon(
-                    accent: tint,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous),
-                    tintOpacity: 0.12,
-                    shadowOpacity: 0.06
-                )
-
-            Spacer(minLength: 0)
-
-            Text(value)
-                .font(.system(.title3, design: .rounded).weight(.black))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.58)
-                .payScopeNumericTransition(value: value)
-            Text(title)
-                .font(.system(.caption, design: .rounded).weight(.bold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-            Text(footnote)
-                .font(.system(.caption2, design: .rounded).weight(.semibold))
-                .foregroundStyle(.secondary.opacity(0.82))
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-        .payScopePureGlassSurface(
-            accent: settings.themeAccent.color,
-            cornerRadius: 22,
-            tintOpacity: 0.052,
-            shadowOpacity: 0.07,
-            isInteractive: false
-        )
-    }
-
-    private var dayTypeBreakdownCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            cardHeader(title: "Aufteilung", subtitle: "")
-
-            if dayTypeBreakdown.isEmpty {
-                Text("Noch keine Daten.")
-                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 8)
-            } else {
-                VStack(spacing: 10) {
-                    ForEach(dayTypeBreakdown) { item in
-                        breakdownRow(item)
-                    }
-                }
-            }
-        }
-        .padding(16)
-        .payScopePureGlassSurface(
-            accent: settings.themeAccent.color,
-            cornerRadius: PayScopeModalGeometry.sheet.innerCornerRadius,
-            tintOpacity: 0.055,
-            shadowOpacity: 0.075,
-            isInteractive: false
-        )
-    }
-
-    private var dayTypeBreakdown: [DayTypeBreakdownItem] {
-        derivedSnapshot.dayTypeBreakdown.map { value in
-            return DayTypeBreakdownItem(
-                type: value.type,
-                count: value.count,
-                seconds: value.seconds,
-                tint: settings.categoryColor(for: value.type)
-            )
-        }
-    }
-
-    private func breakdownRow(_ item: DayTypeBreakdownItem) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: item.type.icon)
-                .font(.system(.caption, design: .rounded).weight(.black))
-                .foregroundStyle(item.tint)
-                .frame(width: 30, height: 30)
-                .payScopeLiquidGlassIcon(accent: item.tint, tintOpacity: 0.13, shadowOpacity: 0.06)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.type.label)
-                    .font(.system(.subheadline, design: .rounded).weight(.bold))
-                Text("\(item.count) \(item.count == 1 ? "Tag" : "Tage")")
-                    .font(.system(.caption, design: .rounded).weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .payScopeNumericTransition(value: item.count)
-            }
-
-            Spacer()
-
-            Text(PayScopeFormatters.hoursString(seconds: item.seconds))
-                .font(.system(.subheadline, design: .rounded).weight(.black))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .payScopeNumericTransition(value: item.seconds)
-        }
-        .padding(12)
-        .payScopePureGlassSurface(
-            accent: item.tint,
-            cornerRadius: 16,
-            tintOpacity: 0.042,
-            shadowOpacity: 0.02,
-            isInteractive: false
-        )
-    }
-
-    private func cardHeader(title: String, subtitle: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(.headline, design: .rounded).weight(.black))
-                if subtitle != "" {
-                    Text(subtitle)
-                        .font(.system(.caption, design: .rounded).weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-        }
-    }
-
-    private var yearPayChartCard: some View {
-        YearPayChartCard(
-            points: yearPayPoints,
-            averageMonthlyCents: yearAverageMonthlyCents,
-            referenceMonthStart: referenceMonth.startOfMonthLocal(),
-            accent: settings.themeAccent.color
-        )
-    }
-
-    private var monthDailyChartCard: some View {
-        MonthDailyChartCard(
-            points: monthDailyPoints,
-            referenceMonthStart: referenceMonth.startOfMonthLocal(),
-            accent: settings.themeAccent.color
-        )
-    }
-
-    private var monthDailyPoints: [MonthDailyPoint] {
-        derivedSnapshot.monthDailyPoints
-    }
-
     @MainActor
     private func loadData(mode: DataLoadMode = .fullSync) async {
-        guard !isLoadingData else { return }
-        isLoadingData = true
-        defer { isLoadingData = false }
-
         let interval = statsLoadInterval
-        let localEntries = localStore.loadAll(in: interval)
-        let localSnapshot = deduplicateEntriesByLocalDayKeepingNewest(localEntries)
-        if mode == .localOnly || entries.isEmpty {
-            applyEntriesIfChanged(localSnapshot)
-        }
+        let localEntries = mode == .localOnly
+            ? localStore.loadAll(in: interval)
+            : await localStore.loadAllInBackground(in: interval)
+        // Another month may have been picked while this one was loading.
+        guard !Task.isCancelled, interval == statsLoadInterval else { return }
+        applyEntriesIfChanged(deduplicateEntriesByLocalDayKeepingNewest(localEntries))
+        loadedInterval = interval
         guard mode == .fullSync else { return }
 
+        // Offline: the local entries are already on screen.
+        guard let fetchedEntries = try? await cloudKitService.fetchDayEntries(in: interval) else { return }
         let tombstonesByDay = Dictionary(
             localStore.loadDeletionTombstones().map { (dayKey($0.date), $0.lastModified) },
             uniquingKeysWith: { current, incoming in
                 incoming > current ? incoming : current
             }
         )
-
-        do {
-            let cloudEntries = deduplicateEntriesByLocalDayKeepingNewest(
-                try await cloudKitService.fetchDayEntries(in: interval)
-            )
-            let cloudEntriesWithoutLocallyDeleted = cloudEntries.filter { cloudEntry in
-                guard let deletedAt = tombstonesByDay[dayKey(cloudEntry.date)] else { return true }
-                return deletedAt < cloudEntry.updatedAt
-            }
-            let mergedEntries = mergeEntriesByLocalDayKeepingNewest(
-                local: localSnapshot,
-                remote: cloudEntriesWithoutLocallyDeleted
-            )
-
-            applyEntriesIfChanged(mergedEntries)
-            localStore.upsertMany(cloudEntriesWithoutLocallyDeleted, notify: false)
-        } catch {
-            applyEntriesIfChanged(localSnapshot)
+        let cloudEntries = deduplicateEntriesByLocalDayKeepingNewest(fetchedEntries).filter { cloudEntry in
+            guard let deletedAt = tombstonesByDay[dayKey(cloudEntry.date)] else { return true }
+            return deletedAt < cloudEntry.updatedAt
         }
+        // Read again, so edits made during the fetch are kept.
+        let currentLocalEntries = await localStore.loadAllInBackground(in: interval)
+        localStore.upsertManyInBackground(cloudEntries)
+        guard !Task.isCancelled, interval == statsLoadInterval else { return }
+        applyEntriesIfChanged(
+            mergeEntriesByLocalDayKeepingNewest(local: currentLocalEntries, remote: cloudEntries)
+        )
     }
 
     private func applyEntriesIfChanged(_ newEntries: [DayEntry]) {
@@ -966,320 +577,250 @@ struct StatsTabView: View {
     }
 }
 
-private struct MonthPayPoint: Sendable {
-    let monthStart: Date
-    let cents: Int
-    let isHighlighted: Bool
-}
-
-private struct MonthDailyPoint: Sendable {
-    let date: Date
-    let hours: Double
-}
-
-private struct YearPayChartCard: View {
-    let points: [MonthPayPoint]
-    let averageMonthlyCents: Int
-    let referenceMonthStart: Date
-    let accent: Color
-
-    @State private var selectedMonth: Date?
-
-    private static let compactMonthTitleFormatter: DateFormatter = {
+private enum StatsFormatters {
+    static let monthName: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "de_DE")
-        formatter.dateFormat = "MMM yyyy"
+        formatter.dateFormat = "LLLL"
         return formatter
     }()
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            StatsChartCardHeader(title: "Lohnverlauf")
+    private static let wholeCurrency: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .currency
+        formatter.locale = Locale.current
+        formatter.maximumFractionDigits = 0
+        return formatter
+    }()
 
-            if points.isEmpty {
-                Text("Noch keine Daten.")
-                    .foregroundStyle(.secondary)
-            } else {
-#if canImport(Charts)
-                let selectedPoint = selectedPayPoint(for: selectedMonth)
-
-                StaticYearPayChart(
-                    points: points,
-                    averageMonthlyCents: averageMonthlyCents,
-                    yDomain: chartYDomain,
-                    accent: accent
-                )
-                .chartOverlay { proxy in
-                    GeometryReader { geometry in
-                        Rectangle()
-                            .fill(.clear)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { value in
-                                        updateSelection(at: value.location.x, proxy: proxy, geometry: geometry)
-                                    }
-                            )
-                    }
-                }
-                .overlay(alignment: .top) {
-                    ChartSelectionOverlay(
-                        title: selectedPoint.map { Self.compactMonthTitleFormatter.string(from: $0.monthStart) },
-                        value: selectedPoint.map { PayScopeFormatters.currencyString(cents: $0.cents) },
-                        accent: accent
-                    )
-                }
-#else
-                HStack(alignment: .bottom, spacing: 6) {
-                    ForEach(points, id: \.monthStart) { point in
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(point.isHighlighted ? accent : .secondary.opacity(0.35))
-                            .frame(width: 10, height: max(4, (Double(point.cents) / 100.0) * 0.02))
-                    }
-                }
-                .frame(height: 220, alignment: .bottom)
-#endif
-            }
-        }
-        .padding(16)
-        .payScopePureGlassSurface(
-            accent: accent,
-            cornerRadius: PayScopeModalGeometry.sheet.innerCornerRadius,
-            tintOpacity: 0.055,
-            shadowOpacity: 0.075,
-            isInteractive: false
-        )
-        .onChange(of: referenceMonthStart) { _, _ in
-            selectedMonth = nil
-        }
+    static func wholeCurrencyString(cents: Int) -> String {
+        wholeCurrency.string(from: NSNumber(value: Double(cents) / 100)) ?? "-"
     }
 
-    private var chartYDomain: ClosedRange<Double> {
-        let maxPay = points.map { Double($0.cents) / 100.0 }.max() ?? 0
-        let averagePay = Double(averageMonthlyCents) / 100.0
-        return stableChartYDomain(maxValue: max(maxPay, averagePay))
-    }
-
-    private func selectedPayPoint(for date: Date?) -> MonthPayPoint? {
-        guard let date else { return nil }
-        return points.first { Calendar.current.isDate($0.monthStart, equalTo: date, toGranularity: .month) }
-    }
-
-    private func updateSelection(at xPosition: CGFloat, proxy: ChartProxy, geometry: GeometryProxy) {
-        guard let plotFrameAnchor = proxy.plotFrame else {
-            selectedMonth = nil
-            return
-        }
-        let plotFrame = geometry[plotFrameAnchor]
-        let plotX = xPosition - plotFrame.origin.x
-        guard plotX >= 0, plotX <= plotFrame.width else {
-            selectedMonth = nil
-            return
-        }
-        guard let date: Date = proxy.value(atX: plotX) else { return }
-        let monthStart = selectedPayPoint(for: date)?.monthStart
-        guard selectedMonth != monthStart else { return }
-        selectedMonth = monthStart
+    static func hours(_ seconds: Int) -> String {
+        let minutes = max(0, seconds) / 60
+        return String(format: "%d:%02d h", minutes / 60, minutes % 60)
     }
 }
 
-private struct MonthDailyChartCard: View {
-    let points: [MonthDailyPoint]
-    let referenceMonthStart: Date
+/// Pay building up over the month, against the month before.
+private struct StatsPayCourse: View {
+    let overview: StatsMonthOverview
+    let monthName: String
+    let previousMonthName: String
     let accent: Color
 
-    @State private var selectedDate: Date?
+    @State private var selectedDay: Int?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            StatsChartCardHeader(title: "Stundenverlauf")
-
-            if points.isEmpty {
-                Text("Noch keine Daten.")
-                    .foregroundStyle(.secondary)
-            } else {
+        VStack(alignment: .leading, spacing: 10) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 18) { legend }
+                VStack(alignment: .leading, spacing: 4) { legend }
+            }
 #if canImport(Charts)
-                let selectedPoint = selectedDailyPoint(for: selectedDate)
-
-                StaticMonthDailyChart(
-                    points: points,
-                    yDomain: chartYDomain,
-                    accent: accent
-                )
-                .chartOverlay { proxy in
-                    GeometryReader { geometry in
-                        Rectangle()
-                            .fill(.clear)
-                            .contentShape(Rectangle())
-                            .gesture(
-                                DragGesture(minimumDistance: 0)
-                                    .onChanged { value in
-                                        updateSelection(at: value.location.x, proxy: proxy, geometry: geometry)
-                                    }
-                            )
-                    }
-                }
-                .overlay(alignment: .top) {
-                    ChartSelectionOverlay(
-                        title: selectedPoint.map { PayScopeFormatters.day.string(from: $0.date) },
-                        value: selectedPoint.map {
-                            "\(PayScopeFormatters.hhmmString(seconds: Int(($0.hours * 3600).rounded()))) h"
-                        },
-                        accent: accent
-                    )
-                }
-#else
-                HStack(alignment: .bottom, spacing: 6) {
-                    ForEach(points, id: \.date) { point in
-                        RoundedRectangle(cornerRadius: 4)
-                            .fill(accent)
-                            .frame(width: 8, height: max(4, point.hours * 16))
-                    }
-                }
-                .frame(height: 220, alignment: .bottom)
+            chart
 #endif
+        }
+        .sensoryFeedback(trigger: shownDay) { _, day in
+            day == nil ? nil : .selection
+        }
+        .onChange(of: monthName) { _, _ in
+            selectedDay = nil
+        }
+    }
+
+    /// The day under the finger, limited to the days of this month.
+    private var shownDay: Int? {
+        selectedDay.map { min(max($0, 1), overview.daysInMonth) }
+    }
+
+    @ViewBuilder
+    private var legend: some View {
+        if let shownDay {
+            Text("Bis \(shownDay).")
+                .font(.system(.footnote, design: .rounded).weight(.semibold))
+        }
+        legendItem(name: monthName, color: accent, points: overview.payPoints)
+        if hasPreviousMonth {
+            legendItem(name: previousMonthName, color: .secondary, points: overview.previousPayPoints)
+        }
+    }
+
+    private var hasPreviousMonth: Bool {
+        (overview.previousPayPoints.last?.cents ?? 0) > 0
+    }
+
+    private func legendItem(name: String, color: Color, points: [StatsMonthOverview.PayPoint]) -> some View {
+        HStack(spacing: 7) {
+            Capsule()
+                .fill(color)
+                .frame(width: 14, height: 4)
+            if let shownDay, let point = points.last(where: { $0.day <= shownDay }) {
+                Text("\(name) \(StatsFormatters.wholeCurrencyString(cents: point.cents))")
+            } else {
+                Text(name)
             }
         }
-        .padding(16)
-        .payScopePureGlassSurface(
-            accent: accent,
-            cornerRadius: PayScopeModalGeometry.sheet.innerCornerRadius,
-            tintOpacity: 0.055,
-            shadowOpacity: 0.075,
-            isInteractive: false
-        )
-        .onChange(of: referenceMonthStart) { _, _ in
-            selectedDate = nil
-        }
+        .font(.system(.footnote, design: .rounded))
+        .foregroundStyle(.secondary)
+        .monospacedDigit()
+        .lineLimit(1)
     }
-
-    private var chartYDomain: ClosedRange<Double> {
-        stableChartYDomain(maxValue: points.map(\.hours).max() ?? 0)
-    }
-
-    private func selectedDailyPoint(for date: Date?) -> MonthDailyPoint? {
-        guard let date else { return nil }
-        return points.first { Calendar.current.isDate($0.date, inSameDayAs: date) }
-    }
-
-    private func updateSelection(at xPosition: CGFloat, proxy: ChartProxy, geometry: GeometryProxy) {
-        guard let plotFrameAnchor = proxy.plotFrame else {
-            selectedDate = nil
-            return
-        }
-        let plotFrame = geometry[plotFrameAnchor]
-        let plotX = xPosition - plotFrame.origin.x
-        guard plotX >= 0, plotX <= plotFrame.width else {
-            selectedDate = nil
-            return
-        }
-        guard let date: Date = proxy.value(atX: plotX) else { return }
-        let day = selectedDailyPoint(for: date)?.date
-        guard selectedDate != day else { return }
-        selectedDate = day
-    }
-}
 
 #if canImport(Charts)
-private struct StaticYearPayChart: View {
-    let points: [MonthPayPoint]
-    let averageMonthlyCents: Int
-    let yDomain: ClosedRange<Double>
-    let accent: Color
-
-    var body: some View {
+    private var chart: some View {
         Chart {
-            ForEach(points, id: \.monthStart) { point in
-                BarMark(
-                    x: .value("Monat", point.monthStart, unit: .month),
-                    y: .value("Lohn", Double(point.cents) / 100.0)
+            ForEach(overview.payPoints) { point in
+                AreaMark(
+                    x: .value("Tag", point.day),
+                    y: .value("Lohn", euros(point))
                 )
-                .cornerRadius(5)
-                .foregroundStyle(point.isHighlighted ? accent : .secondary.opacity(0.35))
+                .foregroundStyle(accent.opacity(0.1))
             }
 
-            RuleMark(y: .value("Ø", Double(averageMonthlyCents) / 100.0))
-                .foregroundStyle(.secondary)
-                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
-        }
-        .frame(height: 220)
-        .chartYScale(domain: yDomain)
-    }
-}
+            if hasPreviousMonth {
+                ForEach(overview.previousPayPoints) { point in
+                    LineMark(
+                        x: .value("Tag", point.day),
+                        y: .value("Lohn", euros(point)),
+                        series: .value("Monat", previousMonthName)
+                    )
+                    .foregroundStyle(Color.secondary)
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
+                }
+            }
 
-private struct StaticMonthDailyChart: View {
-    let points: [MonthDailyPoint]
-    let yDomain: ClosedRange<Double>
-    let accent: Color
+            ForEach(overview.payPoints) { point in
+                LineMark(
+                    x: .value("Tag", point.day),
+                    y: .value("Lohn", euros(point)),
+                    series: .value("Monat", monthName)
+                )
+                .foregroundStyle(accent)
+                .lineStyle(StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
+            }
 
-    var body: some View {
-        Chart(points, id: \.date) { point in
-            BarMark(
-                x: .value("Tag", point.date, unit: .day),
-                y: .value("Stunden", point.hours)
-            )
-            .cornerRadius(4)
-            .foregroundStyle(accent)
+            if let last = overview.payPoints.last, last.cents > 0 {
+                PointMark(x: .value("Tag", last.day), y: .value("Lohn", euros(last)))
+                    .foregroundStyle(accent)
+                    .symbolSize(100)
+            }
+
+            if let shownDay {
+                RuleMark(x: .value("Tag", shownDay))
+                    .foregroundStyle(.secondary.opacity(0.6))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+            }
         }
-        .frame(height: 220)
-        .chartYScale(domain: yDomain)
+        .chartXScale(domain: 0...31)
+        .chartYScale(domain: 0...yMaximum)
+        .chartXAxis {
+            AxisMarks(values: [8, 15, 22, 29]) { value in
+                AxisValueLabel {
+                    if let day = value.as(Int.self) {
+                        Text("\(day).")
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let amount = value.as(Double.self) {
+                        Text(StatsFormatters.wholeCurrencyString(cents: Int(amount * 100)))
+                    }
+                }
+            }
+        }
+        .chartLegend(.hidden)
+        .chartXSelection(value: $selectedDay)
+        .frame(height: 184)
+        .accessibilityLabel("Lohnverlauf \(monthName)")
     }
-}
+
+    private var yMaximum: Double {
+        let highest = max(overview.payPoints.last?.cents ?? 0, overview.previousPayPoints.last?.cents ?? 0)
+        return max(1, Double(highest) / 100 * 1.08)
+    }
+
+    private func euros(_ point: StatsMonthOverview.PayPoint) -> Double {
+        Double(point.cents) / 100
+    }
 #endif
-
-private struct StatsChartCardHeader: View {
-    let title: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(title)
-                .font(.system(.headline, design: .rounded).weight(.black))
-            Spacer()
-        }
-    }
 }
 
-private struct ChartSelectionOverlay: View {
-    let title: String?
-    let value: String?
+/// One bar per calendar week, with a mark at the weekly target.
+private struct StatsWeekBars: View {
+    let weeks: [StatsMonthOverview.Week]
+    let targetSeconds: Int?
     let accent: Color
 
     var body: some View {
-        if let title, let value {
-            VStack(spacing: 2) {
-                Text(title)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.secondary)
-                Text(value)
-                    .font(.caption.weight(.black))
-                    .monospacedDigit()
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Wochen")
+                    .font(.system(.headline, design: .rounded))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let targetSeconds {
+                    HStack(spacing: 7) {
+                        Rectangle()
+                            .fill(.primary)
+                            .frame(width: 2, height: 16)
+                        Text("Ziel \(targetSeconds % 3600 == 0 ? "\(targetSeconds / 3600) h" : StatsFormatters.hours(targetSeconds))")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.system(.footnote, design: .rounded))
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .payScopeGlassControl(
-                accent: accent,
-                cornerRadius: 12,
-                tintOpacity: 0.065,
-                isInteractive: false
-            )
-            .padding(.top, 8)
-            .allowsHitTesting(false)
-            .transaction { transaction in
-                transaction.animation = nil
+
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 10) {
+                ForEach(weeks) { week in
+                    GridRow {
+                        Text("KW \(week.number)")
+                            .fontWeight(.semibold)
+                        bar(for: week)
+                        Text(StatsFormatters.hours(week.seconds))
+                            .fontWeight(.bold)
+                            .gridColumnAlignment(.trailing)
+                    }
+                    .lineLimit(1)
+                    .accessibilityElement(children: .combine)
+                }
             }
+            .font(.system(.subheadline, design: .rounded))
+            .monospacedDigit()
         }
     }
-}
 
-private func stableChartYDomain(maxValue: Double) -> ClosedRange<Double> {
-    0...max(maxValue * 1.12, 1)
-}
+    /// Leaves some room behind the target so its mark never sits on the edge.
+    private var scaleSeconds: Double {
+        let longest = weeks.map(\.seconds).max() ?? 0
+        return max(1, Double(max(longest, targetSeconds ?? 0)) * 1.1)
+    }
 
-private struct DayTypeBreakdownItem: Identifiable {
-    var id: DayType { type }
-
-    let type: DayType
-    let count: Int
-    let seconds: Int
-    let tint: Color
+    private func bar(for week: StatsMonthOverview.Week) -> some View {
+        GeometryReader { proxy in
+            let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+            ZStack(alignment: .leading) {
+                shape.fill(.quaternary)
+                shape
+                    .fill(accent)
+                    .frame(width: proxy.size.width * max(0, Double(week.seconds)) / scaleSeconds)
+            }
+            // An overlay, so the taller mark does not stretch the bar.
+            .overlay(alignment: .leading) {
+                if let targetSeconds {
+                    Rectangle()
+                        .fill(.primary)
+                        .frame(width: 2, height: 22)
+                        .offset(x: proxy.size.width * Double(targetSeconds) / scaleSeconds - 1)
+                }
+            }
+        }
+        .frame(height: 16)
+        .accessibilityHidden(true)
+    }
 }

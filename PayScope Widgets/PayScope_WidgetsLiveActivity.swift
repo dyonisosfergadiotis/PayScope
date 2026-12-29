@@ -47,45 +47,18 @@ struct PayScope_WidgetsLiveActivity: Widget {
                 .activityBackgroundTint(.clear)
                 .activitySystemActionForegroundColor(liveActivityAccent(for: context.state))
         } dynamicIsland: { context in
-            let phase = liveActivityPhase(for: context)
-            let showsShiftSummary = phase == .upcoming || (phase == .active && context.state.isTimedShift != false)
-            return DynamicIsland {
+            DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    if showsShiftSummary {
-                        ZStack {
-                            ProgressView(
-                                timerInterval: context.attributes.timelineStart...max(context.attributes.timelineStart, context.attributes.timelineEnd),
-                                countsDown: false,
-                                label: { EmptyView() },
-                                currentValueLabel: { EmptyView() }
-                            )
-                            .progressViewStyle(.circular)
-                            .accessibilityLabel("Schichtfortschritt")
-
-                            Image(systemName: context.state.shiftCategoryIcon)
-                                .font(.body.weight(.semibold))
-                                .accessibilityHidden(true)
-                        }
-                        .frame(width: 42, height: 42)
-                        .foregroundStyle(liveActivityAccent(for: context.state))
-                        .tint(liveActivityAccent(for: context.state))
-                    } else if phase == .completed {
-                        PayScopeLiveActivityDynamicIslandLeadingContent(context: context)
-                    }
+                    PayScopeIsland.Symbol(context: context)
+                        .padding(.leading, 4)
+                        .padding(.trailing, 5) // iOS lässt selbst schon ca. 9 pt
+                }
+                DynamicIslandExpandedRegion(.center) {
+                    PayScopeIsland.Name(context: context)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    if showsShiftSummary {
-                        PayScopeIslandShiftSchedule(context: context)
-                    } else if phase == .completed {
-                        PayScopeLiveActivityDynamicIslandTrailingContent(context: context)
-                    }
-                }
-                DynamicIslandExpandedRegion(.bottom) {
-                    if phase == .completed {
-                        PayScopeLiveActivityDynamicIslandBottomContent(context: context)
-                    } else if !showsShiftSummary {
-                        PayScopeIslandStaticStatus(context: context)
-                    }
+                    PayScopeIsland.Status(context: context)
+                        .padding(.trailing, 4)
                 }
             } compactLeading: {
                 if liveActivityPhase(for: context) == .completed {
@@ -166,1312 +139,6 @@ struct PayScope_WidgetsLiveActivity: Widget {
         formatter.timeZone = TimeZone.current
         formatter.dateFormat = "HH:mm"
         return formatter.string(from: date)
-    }
-}
-
-struct PayScope_WidgetsRectangularLockScreen: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(
-            kind: "PayScopeRectangularLockScreenWidget",
-            provider: PayScopeRectangularProvider()
-        ) { entry in
-            PayScopeRectangularLockScreenContent(entry: entry)
-                .containerBackground(for: .widget) { Color.clear }
-        }
-        .configurationDisplayName("PayScope Live Rechteck")
-        .description("Lock-Screen-Widget im Stil der Live Activity.")
-        .supportedFamilies([.accessoryRectangular])
-    }
-}
-
-struct PayScope_WidgetsInlineLockScreen: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(
-            kind: "PayScopeInlineLockScreenWidget",
-            provider: PayScopeRectangularProvider()
-        ) { entry in
-            PayScopeInlineLockScreenContent(entry: entry)
-                .containerBackground(for: .widget) { Color.clear }
-        }
-        .configurationDisplayName("PayScope Live Inline")
-        .description("Inline-Lock-Screen-Widget mit Schichtstatus.")
-        .supportedFamilies([.accessoryInline])
-    }
-}
-
-struct PayScope_CurrentShiftCardWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(
-            kind: "PayScopeCurrentShiftCardWidget",
-            provider: PayScopeRectangularProvider()
-        ) { entry in
-            PayScopeCurrentShiftCardContent(entry: entry)
-                .containerBackground(for: .widget) {
-                    PayScopeHomeWidgetContainerBackground(
-                        accent: homeWidgetAccentColor(from: entry.snapshot.themeAccentRawValue)
-                    )
-                }
-        }
-        .configurationDisplayName("Schicht jetzt")
-        .description("Fokussiert auf laufende Schicht und Arbeitszeit.")
-        .supportedFamilies([.systemSmall, .systemMedium])
-        .contentMarginsDisabled()
-    }
-}
-
-struct PayScope_NextShiftWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(
-            kind: "PayScopeNextShiftWidget",
-            provider: PayScopeRectangularProvider()
-        ) { entry in
-            PayScopeNextShiftWidgetContent(entry: entry)
-                .containerBackground(for: .widget) {
-                    PayScopeHomeWidgetContainerBackground(
-                        accent: homeWidgetAccentColor(from: entry.snapshot.themeAccentRawValue)
-                    )
-                }
-        }
-        .configurationDisplayName("Nächste Schicht")
-        .description("Zeigt nur den nächsten Start und den Countdown.")
-        .supportedFamilies([.systemSmall, .systemMedium])
-        .contentMarginsDisabled()
-    }
-}
-
-struct PayScope_TodayPayWidget: Widget {
-    var body: some WidgetConfiguration {
-        StaticConfiguration(
-            kind: "PayScopeTodayPayWidget",
-            provider: PayScopeRectangularProvider()
-        ) { entry in
-            PayScopeTodayPayWidgetContent(entry: entry)
-                .containerBackground(for: .widget) {
-                    PayScopeHomeWidgetContainerBackground(
-                        accent: homeWidgetAccentColor(from: entry.snapshot.themeAccentRawValue)
-                    )
-                }
-        }
-        .configurationDisplayName("Lohn heute")
-        .description("Zeigt nur heutigen Lohn und Arbeitszeit.")
-        .supportedFamilies([.systemSmall, .systemMedium])
-        .contentMarginsDisabled()
-    }
-}
-
-private enum PayScopeRectangularSharedStore {
-    static let appGroupIdentifier = "group.DyonisosFergadiotis.PayScope"
-    static let snapshotKey = "payscope.rectangularWidgetSnapshot.v1"
-}
-
-struct PayScopeRectangularSnapshot: Codable {
-    let themeAccentRawValue: String
-    let isShiftActive: Bool
-    let shiftCategoryTitle: String?
-    let shiftCategoryIcon: String?
-    let shiftStart: Date?
-    let shiftEnd: Date?
-    let shiftDurationSeconds: Int
-    let workedReferenceStart: Date?
-    let workedTodaySeconds: Int?
-    let completedPayCents: Int?
-    let nextShiftStart: Date?
-    let isAllDayStatus: Bool?
-    let allDayYear: Int?
-    let allDayMonth: Int?
-    let allDayDay: Int?
-}
-
-extension PayScopeRectangularSnapshot {
-    var hasAllDayStatus: Bool {
-        isAllDayStatus == true && shiftCategoryTitle != nil
-    }
-
-    var allDayDisplayDate: Date? {
-        guard
-            let allDayYear,
-            let allDayMonth,
-            let allDayDay
-        else {
-            return nil
-        }
-
-        var components = DateComponents()
-        components.calendar = Calendar.current
-        components.timeZone = TimeZone.current
-        components.year = allDayYear
-        components.month = allDayMonth
-        components.day = allDayDay
-        components.hour = 12
-        return components.date
-    }
-}
-
-struct PayScopeRectangularProvider: TimelineProvider {
-    func placeholder(in context: Context) -> PayScopeRectangularEntry {
-        .previewActive(date: .now)
-    }
-
-    func getSnapshot(in context: Context, completion: @escaping (PayScopeRectangularEntry) -> Void) {
-        completion(Self.entry(for: .now, isPreview: context.isPreview))
-    }
-
-    func getTimeline(in context: Context, completion: @escaping (Timeline<PayScopeRectangularEntry>) -> Void) {
-        let now = Date()
-        let entry = Self.entry(for: now, isPreview: context.isPreview)
-        let entries = Self.timelineEntries(for: entry, now: now)
-        let reloadAnchor = entries.last?.date ?? now
-        let nextRefresh = Self.nextRefreshDate(for: entry.snapshot, now: reloadAnchor)
-        completion(Timeline(entries: entries, policy: .after(nextRefresh)))
-    }
-
-    private static func entry(for now: Date, isPreview: Bool) -> PayScopeRectangularEntry {
-        if let snapshot = loadSnapshot() {
-            return PayScopeRectangularEntry(date: now, snapshot: snapshot)
-        }
-
-        if isPreview {
-            return .previewActive(date: now)
-        }
-
-        return .previewEmpty(date: now)
-    }
-
-    private static func loadSnapshot() -> PayScopeRectangularSnapshot? {
-        guard
-            let defaults = UserDefaults(suiteName: PayScopeRectangularSharedStore.appGroupIdentifier),
-            let data = defaults.data(forKey: PayScopeRectangularSharedStore.snapshotKey)
-        else {
-            return nil
-        }
-
-        return try? JSONDecoder().decode(PayScopeRectangularSnapshot.self, from: data)
-    }
-
-    private static func timelineEntries(for entry: PayScopeRectangularEntry, now: Date) -> [PayScopeRectangularEntry] {
-        let futureDates = transitionDates(for: entry.snapshot, now: now)
-        let uniqueSortedDates = Array(Set(futureDates))
-            .filter { $0 > now }
-            .sorted()
-
-        return [entry] + uniqueSortedDates.map { PayScopeRectangularEntry(date: $0, snapshot: entry.snapshot) }
-    }
-
-    private static func nextRefreshDate(for snapshot: PayScopeRectangularSnapshot, now: Date) -> Date {
-        let fallbackRefresh = now.addingTimeInterval(30 * 60)
-        var refreshCandidates = transitionDates(for: snapshot, now: now)
-
-        if let nextShiftStart = snapshot.nextShiftStart, nextShiftStart > now {
-            refreshCandidates.append(nextShiftStart)
-        }
-
-        return refreshCandidates
-            .filter { $0 > now }
-            .min() ?? fallbackRefresh
-    }
-
-    private static func transitionDates(for snapshot: PayScopeRectangularSnapshot, now: Date) -> [Date] {
-        let calendar = Calendar.current
-        var transitionDates: [Date] = []
-
-        if snapshot.hasAllDayStatus,
-           let allDayDisplayDate = snapshot.allDayDisplayDate
-        {
-            let startOfDay = calendar.startOfDay(for: allDayDisplayDate)
-            if let nextDayStart = calendar.date(byAdding: .day, value: 1, to: startOfDay),
-               now < nextDayStart {
-                transitionDates.append(nextDayStart)
-            }
-        }
-
-        if
-            let shiftStart = snapshot.shiftStart,
-            let shiftEnd = snapshot.shiftEnd,
-            shiftEnd > shiftStart
-        {
-            if now < shiftStart {
-                if let nextDayStart = nextDayBoundary(after: now, calendar: calendar),
-                   nextDayStart < shiftStart {
-                    transitionDates.append(nextDayStart)
-                }
-
-                transitionDates.append(shiftStart)
-            }
-
-            if now < shiftEnd {
-                transitionDates.append(shiftEnd)
-            }
-        }
-
-        if let nextShiftStart = snapshot.nextShiftStart, nextShiftStart > now {
-            if let nextDayStart = nextDayBoundary(after: now, calendar: calendar),
-               nextDayStart < nextShiftStart {
-                transitionDates.append(nextDayStart)
-            }
-        }
-
-        return transitionDates
-    }
-
-    private static func nextDayBoundary(after date: Date, calendar: Calendar) -> Date? {
-        calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: date))
-    }
-}
-
-struct PayScopeRectangularEntry: TimelineEntry {
-    let date: Date
-    let snapshot: PayScopeRectangularSnapshot
-}
-
-extension PayScopeRectangularEntry {
-    static func previewActive(date: Date) -> PayScopeRectangularEntry {
-        let start = date.addingTimeInterval(-2 * 3600)
-        let end = date.addingTimeInterval(6 * 3600)
-        return PayScopeRectangularEntry(
-            date: date,
-            snapshot: PayScopeRectangularSnapshot(
-                themeAccentRawValue: "blue",
-                isShiftActive: true,
-                shiftCategoryTitle: "Arbeit",
-                shiftCategoryIcon: "briefcase.fill",
-                shiftStart: start,
-                shiftEnd: end,
-                shiftDurationSeconds: 8 * 3600,
-                workedReferenceStart: start,
-                workedTodaySeconds: 2 * 3600,
-                completedPayCents: 3400,
-                nextShiftStart: nil,
-                isAllDayStatus: nil,
-                allDayYear: nil,
-                allDayMonth: nil,
-                allDayDay: nil
-            )
-        )
-    }
-
-    static func previewNextShift(date: Date) -> PayScopeRectangularEntry {
-        let nextShift = Calendar.current.date(byAdding: .day, value: 1, to: date) ?? date
-        let nextShiftEnd = nextShift.addingTimeInterval(8 * 3600)
-        let followingShift = Calendar.current.date(byAdding: .day, value: 1, to: nextShift) ?? nextShift
-        return PayScopeRectangularEntry(
-            date: date,
-            snapshot: PayScopeRectangularSnapshot(
-                themeAccentRawValue: "green",
-                isShiftActive: false,
-                shiftCategoryTitle: "Arbeit",
-                shiftCategoryIcon: "briefcase.fill",
-                shiftStart: nextShift,
-                shiftEnd: nextShiftEnd,
-                shiftDurationSeconds: 8 * 3600,
-                workedReferenceStart: nil,
-                workedTodaySeconds: nil,
-                completedPayCents: nil,
-                nextShiftStart: followingShift,
-                isAllDayStatus: nil,
-                allDayYear: nil,
-                allDayMonth: nil,
-                allDayDay: nil
-            )
-        )
-    }
-
-    static func previewEmpty(date: Date) -> PayScopeRectangularEntry {
-        PayScopeRectangularEntry(
-            date: date,
-            snapshot: PayScopeRectangularSnapshot(
-                themeAccentRawValue: "blue",
-                isShiftActive: false,
-                shiftCategoryTitle: nil,
-                shiftCategoryIcon: nil,
-                shiftStart: nil,
-                shiftEnd: nil,
-                shiftDurationSeconds: 0,
-                workedReferenceStart: nil,
-                workedTodaySeconds: nil,
-                completedPayCents: nil,
-                nextShiftStart: nil,
-                isAllDayStatus: nil,
-                allDayYear: nil,
-                allDayMonth: nil,
-                allDayDay: nil
-            )
-        )
-    }
-
-    static func previewAllDay(date: Date) -> PayScopeRectangularEntry {
-        let dayComponents = Calendar.current.dateComponents([.year, .month, .day], from: date)
-        return PayScopeRectangularEntry(
-            date: date,
-            snapshot: PayScopeRectangularSnapshot(
-                themeAccentRawValue: "green",
-                isShiftActive: false,
-                shiftCategoryTitle: "Urlaub",
-                shiftCategoryIcon: "sun.max.fill",
-                shiftStart: nil,
-                shiftEnd: nil,
-                shiftDurationSeconds: 0,
-                workedReferenceStart: nil,
-                workedTodaySeconds: nil,
-                completedPayCents: nil,
-                nextShiftStart: Calendar.current.date(byAdding: .day, value: 1, to: date),
-                isAllDayStatus: true,
-                allDayYear: dayComponents.year,
-                allDayMonth: dayComponents.month,
-                allDayDay: dayComponents.day
-            )
-        )
-    }
-
-    static func previewLongDuration(date: Date) -> PayScopeRectangularEntry {
-        let start = date.addingTimeInterval(-(123 * 3600 + 45 * 60))
-        let end = date.addingTimeInterval(30 * 60)
-        return PayScopeRectangularEntry(
-            date: date,
-            snapshot: PayScopeRectangularSnapshot(
-                themeAccentRawValue: "orange",
-                isShiftActive: true,
-                shiftCategoryTitle: "Lange Schicht",
-                shiftCategoryIcon: "clock.fill",
-                shiftStart: start,
-                shiftEnd: end,
-                shiftDurationSeconds: 123 * 3600 + 45 * 60,
-                workedReferenceStart: start,
-                workedTodaySeconds: 123 * 3600 + 15 * 60,
-                completedPayCents: 209525,
-                nextShiftStart: nil,
-                isAllDayStatus: nil,
-                allDayYear: nil,
-                allDayMonth: nil,
-                allDayDay: nil
-            )
-        )
-    }
-}
-
-private struct PayScopeRectangularLockScreenContent: View {
-    let entry: PayScopeRectangularEntry
-
-    private var accent: Color {
-        liveAccentColor(from: entry.snapshot.themeAccentRawValue)
-    }
-
-    private var displayedShiftCategoryIcon: String {
-        entry.snapshot.shiftCategoryIcon ?? "briefcase.fill"
-    }
-
-    private var displayedShiftCategoryTitle: String {
-        entry.snapshot.shiftCategoryTitle ?? "Arbeit"
-    }
-
-    private var isShiftActive: Bool {
-        guard
-            let shiftStart = entry.snapshot.shiftStart,
-            let shiftEnd = entry.snapshot.shiftEnd,
-            shiftEnd > shiftStart
-        else {
-            return false
-        }
-
-        return entry.date >= shiftStart && entry.date < shiftEnd
-    }
-
-    private var isAllDayStatus: Bool {
-        guard
-            entry.snapshot.hasAllDayStatus,
-            let allDayDisplayDate
-        else {
-            return false
-        }
-
-        return Calendar.current.isDate(allDayDisplayDate, inSameDayAs: entry.date)
-    }
-
-    private var allDayDisplayDate: Date? {
-        entry.snapshot.allDayDisplayDate
-    }
-
-    private var nextShiftStartForDisplay: Date? {
-        if
-            let shiftStart = entry.snapshot.shiftStart,
-            let shiftEnd = entry.snapshot.shiftEnd,
-            shiftEnd > shiftStart,
-            entry.date < shiftStart
-        {
-            return shiftStart
-        }
-
-        if let nextShiftStart = entry.snapshot.nextShiftStart, nextShiftStart > entry.date {
-            return nextShiftStart
-        }
-
-        return nil
-    }
-
-    var body: some View {
-        if isShiftActive {
-            activeShiftView
-        } else if isAllDayStatus {
-            allDayStatusView
-        } else {
-            nextShiftView
-        }
-    }
-
-    private var activeShiftView: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Image(systemName: displayedShiftCategoryIcon)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(accent)
-
-                Text(displayedShiftCategoryTitle)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if let shiftEnd = entry.snapshot.shiftEnd {
-                RemainingTimerText(end: shiftEnd)
-                    .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .allowsTightening(true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text("00:00:00")
-                    .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.5)
-                    .allowsTightening(true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            Spacer(minLength: 0)
-
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(timeString(entry.snapshot.shiftStart ?? entry.date))
-                    .font(.system(size: 10, weight: .regular, design: .default).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.55)
-                    .allowsTightening(true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .layoutPriority(1)
-
-                Text(hhmmString(from: entry.snapshot.shiftDurationSeconds))
-                    .font(.system(size: 10, weight: .semibold, design: .default).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.45)
-                    .allowsTightening(true)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .layoutPriority(2)
-
-                Text(endTimeString(start: entry.snapshot.shiftStart, end: entry.snapshot.shiftEnd, fallback: entry.date))
-                    .font(.system(size: 10, weight: .regular, design: .default).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.55)
-                    .allowsTightening(true)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .layoutPriority(1)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var allDayStatusView: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Image(systemName: displayedShiftCategoryIcon)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(accent)
-
-                Text(displayedShiftCategoryTitle)
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if let allDayDisplayDate {
-                Text(allDayStatusDateString(allDayDisplayDate))
-                    .font(.title3.monospacedDigit().weight(.bold))
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .allowsTightening(true)
-            }
-
-            Text("Ganztag")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-    }
-
-    private var nextShiftView: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if let nextShiftStart = nextShiftStartForDisplay {
-                HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Image(systemName: displayedShiftCategoryIcon)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(accent)
-
-                    Text(displayedShiftCategoryTitle)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                RemainingTimerText(end: nextShiftStart)
-                    .font(.title3.monospacedDigit().weight(.bold))
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .allowsTightening(true)
-
-                Text("bis \(timeString(nextShiftStart)) ")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
-                    .allowsTightening(true)
-            } else {
-                Text("Keine Schicht geplant")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-        }
-    }
-}
-
-private struct PayScopeInlineLockScreenContent: View {
-    let entry: PayScopeRectangularEntry
-
-    private var displayedShiftCategoryIcon: String {
-        entry.snapshot.shiftCategoryIcon ?? "briefcase.fill"
-    }
-
-    private var displayedShiftCategoryTitle: String {
-        entry.snapshot.shiftCategoryTitle ?? "Arbeit"
-    }
-
-    private var isShiftActive: Bool {
-        guard
-            let shiftStart = entry.snapshot.shiftStart,
-            let shiftEnd = entry.snapshot.shiftEnd,
-            shiftEnd > shiftStart
-        else {
-            return false
-        }
-
-        return entry.date >= shiftStart && entry.date < shiftEnd
-    }
-
-    private var isAllDayStatus: Bool {
-        guard
-            entry.snapshot.hasAllDayStatus,
-            let allDayDisplayDate
-        else {
-            return false
-        }
-
-        return Calendar.current.isDate(allDayDisplayDate, inSameDayAs: entry.date)
-    }
-
-    private var allDayDisplayDate: Date? {
-        entry.snapshot.allDayDisplayDate
-    }
-
-    private var nextShiftStartForDisplay: Date? {
-        if
-            let shiftStart = entry.snapshot.shiftStart,
-            let shiftEnd = entry.snapshot.shiftEnd,
-            shiftEnd > shiftStart,
-            entry.date < shiftStart
-        {
-            return shiftStart
-        }
-
-        if let nextShiftStart = entry.snapshot.nextShiftStart, nextShiftStart > entry.date {
-            return nextShiftStart
-        }
-
-        return nil
-    }
-
-    var body: some View {
-        if isShiftActive {
-            HStack(spacing: 4) {
-                Image(systemName: displayedShiftCategoryIcon)
-                if let shiftEnd = entry.snapshot.shiftEnd {
-                    RemainingTimerText(end: shiftEnd)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.45)
-                        .allowsTightening(true)
-                } else {
-                    Text("00:00:00")
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.45)
-                        .allowsTightening(true)
-                }
-            }
-        } else if isAllDayStatus {
-            HStack(spacing: 4) {
-                Image(systemName: displayedShiftCategoryIcon)
-                Text(allDayStatusInlineString(title: displayedShiftCategoryTitle, date: allDayDisplayDate))
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.55)
-                    .allowsTightening(true)
-            }
-        } else if let nextShiftStart = nextShiftStartForDisplay {
-            HStack(spacing: 4) {
-                Image(systemName: displayedShiftCategoryIcon)
-                Text("in")
-                    .font(.caption.weight(.semibold))
-                RemainingTimerText(end: nextShiftStart)
-                    .font(.caption.monospacedDigit())
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.55)
-                    .allowsTightening(true)
-            }
-        } else {
-            Text("Keine Schicht geplant")
-                .lineLimit(1)
-        }
-    }
-}
-
-private extension PayScopeRectangularEntry {
-    var displayIcon: String {
-        snapshot.shiftCategoryIcon ?? "briefcase.fill"
-    }
-
-    var displayTitle: String {
-        snapshot.shiftCategoryTitle ?? "Arbeit"
-    }
-
-    func isActive(at now: Date) -> Bool {
-        guard
-            let start = snapshot.shiftStart,
-            let end = snapshot.shiftEnd,
-            end > start
-        else {
-            return false
-        }
-
-        return now >= start && now < end
-    }
-
-    func isAllDayStatus(at now: Date) -> Bool {
-        guard snapshot.hasAllDayStatus, let date = snapshot.allDayDisplayDate else {
-            return false
-        }
-
-        return Calendar.current.isDate(date, inSameDayAs: now)
-    }
-
-    func nextShiftStartForDisplay(at now: Date) -> Date? {
-        if
-            let start = snapshot.shiftStart,
-            let end = snapshot.shiftEnd,
-            end > start,
-            now < start
-        {
-            return start
-        }
-
-        if let nextShiftStart = snapshot.nextShiftStart, nextShiftStart > now {
-            return nextShiftStart
-        }
-
-        return nil
-    }
-
-    func workedSeconds(at now: Date) -> Int {
-        let cappedNow = snapshot.shiftEnd.map { min(now, $0) } ?? now
-
-        if let referenceStart = snapshot.workedReferenceStart {
-            return max(0, Int(cappedNow.timeIntervalSince(referenceStart)))
-        }
-
-        guard let start = snapshot.shiftStart else {
-            return snapshot.workedTodaySeconds ?? 0
-        }
-
-        return max(0, Int(cappedNow.timeIntervalSince(start)))
-    }
-
-    func workedTitle(at now: Date) -> String {
-        "\(hhmmString(from: workedSeconds(at: now))) h"
-    }
-
-    func progress(at now: Date) -> Double {
-        let total = max(1, snapshot.shiftDurationSeconds)
-        return min(max(Double(workedSeconds(at: now)) / Double(total), 0), 1)
-    }
-}
-
-private enum PayScopeHomeWidgetStyle {
-    static let primary = Color.white
-    static let secondary = Color.white.opacity(0.72)
-    static let muted = Color.white.opacity(0.48)
-}
-
-private struct PayScopeHomeWidgetContainerBackground: View {
-    let accent: Color
-
-    var body: some View {
-        Color(red: 0.045, green: 0.050, blue: 0.062)
-            .overlay {
-                LinearGradient(
-                    colors: [
-                        accent.opacity(0.22),
-                        Color(red: 0.045, green: 0.050, blue: 0.062).opacity(0.10),
-                        Color.black.opacity(0.20)
-                    ],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-            }
-    }
-}
-
-private struct PayScopeHomeWidgetChrome<Content: View>: View {
-    @Environment(\.widgetFamily) private var family
-
-    let content: Content
-
-    init(@ViewBuilder content: () -> Content) {
-        self.content = content()
-    }
-
-    var body: some View {
-        content
-            .padding(family == .systemSmall ? 9 : 12)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
-private struct PayScopeHomeWidgetHeader: View {
-    let title: String
-    let subtitle: String?
-    let icon: String
-    let accent: Color
-
-    var body: some View {
-        HStack(spacing: 7) {
-            ZStack {
-                Circle()
-                    .fill(accent.opacity(0.22))
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .black))
-                    .foregroundStyle(accent)
-            }
-            .frame(width: 25, height: 25)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 11, weight: .black, design: .rounded))
-                    .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 9, weight: .bold, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.muted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-            }
-
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-private struct PayScopeHomeLayerCard<Content: View>: View {
-    let accent: Color
-    let prominence: Double
-    let content: Content
-
-    init(accent: Color, prominence: Double = 0.12, @ViewBuilder content: () -> Content) {
-        self.accent = accent
-        self.prominence = prominence
-        self.content = content()
-    }
-
-    var body: some View {
-        content
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.white.opacity(0.075))
-                    .overlay(alignment: .topLeading) {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(accent.opacity(prominence))
-                    }
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(Color.white.opacity(0.10), lineWidth: 0.75)
-            }
-    }
-}
-
-private struct PayScopeHomeInfoPill: View {
-    let text: String
-    let icon: String
-    let accent: Color
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Image(systemName: icon)
-                .font(.system(size: 9, weight: .black))
-            Text(text)
-                .font(.system(size: 10, weight: .black, design: .rounded).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.62)
-        }
-        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background {
-            Capsule()
-                .fill(accent.opacity(0.20))
-        }
-    }
-}
-
-private struct PayScopeHomeProgressBar: View {
-    let accent: Color
-    let progress: Double
-
-    var body: some View {
-        GeometryReader { proxy in
-            let width = max(0, proxy.size.width * min(max(progress, 0), 1))
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(PayScopeHomeWidgetStyle.primary.opacity(0.16))
-                Capsule()
-                    .fill(accent)
-                    .frame(width: width)
-            }
-        }
-        .frame(height: 7)
-    }
-}
-
-private struct PayScopeCurrentShiftCardContent: View {
-    @Environment(\.widgetFamily) private var family
-
-    let entry: PayScopeRectangularEntry
-
-    private var accent: Color {
-        homeWidgetAccentColor(from: entry.snapshot.themeAccentRawValue)
-    }
-
-    var body: some View {
-        TimelineView(.periodic(from: entry.date, by: 1)) { timeline in
-            PayScopeHomeWidgetChrome {
-                if entry.isActive(at: timeline.date) {
-                    activeContent(at: timeline.date)
-                } else if entry.isAllDayStatus(at: timeline.date) {
-                    allDayContent
-                } else if let nextStart = entry.nextShiftStartForDisplay(at: timeline.date) {
-                    inactiveContent(nextStart: nextStart, now: timeline.date)
-                } else {
-                    emptyContent
-                }
-            }
-        }
-    }
-
-    private func activeContent(at now: Date) -> some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "Jetzt", subtitle: entry.displayTitle, icon: entry.displayIcon, accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.18) {
-                VStack(alignment: .leading, spacing: family == .systemSmall ? 5 : 7) {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(entry.workedTitle(at: now))
-                            .font(.system(size: family == .systemSmall ? 27 : 40, weight: .black, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.46)
-
-                        Spacer(minLength: 4)
-
-                        Text("\(Int(entry.progress(at: now) * 100))%")
-                            .font(.system(size: family == .systemSmall ? 11 : 13, weight: .black, design: .rounded).monospacedDigit())
-                            .foregroundStyle(accent)
-                            .lineLimit(1)
-                    }
-
-                    PayScopeHomeProgressBar(accent: accent, progress: entry.progress(at: now))
-
-                    HStack(spacing: 6) {
-                        PayScopeHomeInfoPill(text: activeFooter(at: now), icon: "flag.checkered", accent: accent)
-                        if family != .systemSmall, let nextStart = entry.snapshot.nextShiftStart {
-                            PayScopeHomeInfoPill(text: "danach \(nextShiftInlineString(nextStart))", icon: "calendar.badge.clock", accent: accent)
-                        }
-                    }
-                }
-            }
-
-            if family == .systemSmall, let nextStart = entry.snapshot.nextShiftStart {
-                compactLayer(title: "Danach", value: nextShiftInlineString(nextStart), icon: "calendar.badge.clock")
-            } else if family != .systemSmall {
-                compactLayer(title: "Lohn heute", value: currencyString(cents: entry.snapshot.completedPayCents ?? 0), icon: "eurosign.circle.fill")
-            }
-        }
-    }
-
-    private var allDayContent: some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "Heute", subtitle: nil, icon: entry.displayIcon, accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(entry.displayTitle)
-                        .font(.system(size: family == .systemSmall ? 25 : 36, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.58)
-
-                    Text("Ganztag")
-                        .font(.system(size: family == .systemSmall ? 11 : 13, weight: .black, design: .rounded))
-                        .foregroundStyle(accent)
-                }
-            }
-
-            if let date = entry.snapshot.allDayDisplayDate {
-                compactLayer(title: "Datum", value: allDayStatusDateString(date), icon: "calendar")
-            }
-        }
-    }
-
-    private func inactiveContent(nextStart: Date, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "Heute frei", subtitle: entry.displayTitle, icon: entry.displayIcon, accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Nächste")
-                        .font(.system(size: family == .systemSmall ? 24 : 36, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-
-                    Text(nextShiftInlineString(nextStart))
-                        .font(.system(size: family == .systemSmall ? 11 : 14, weight: .black, design: .rounded).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.62)
-                }
-            }
-
-            compactLayer(title: "Countdown", value: compactRemainingString(to: nextStart, from: now), icon: "timer")
-        }
-    }
-
-    private var emptyContent: some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "PayScope", subtitle: nil, icon: "sparkle", accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Frei")
-                        .font(.system(size: family == .systemSmall ? 30 : 42, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-
-                    Text("Keine Schicht aktiv")
-                        .font(.system(size: family == .systemSmall ? 11 : 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.secondary)
-                        .lineLimit(1)
-                }
-            }
-        }
-    }
-
-    private func compactLayer(title: String, value: String, icon: String) -> some View {
-        PayScopeHomeLayerCard(accent: accent, prominence: 0.10) {
-            HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(accent)
-                    .frame(width: 14)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 9, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.muted)
-                        .lineLimit(1)
-
-                    Text(value)
-                        .font(.system(size: family == .systemSmall ? 11 : 13, weight: .black, design: .rounded).monospacedDigit())
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.58)
-                }
-            }
-        }
-    }
-
-    private func activeFooter(at now: Date) -> String {
-        guard let end = entry.snapshot.shiftEnd else {
-            return "läuft gerade"
-        }
-
-        return "bis \(endTimeString(start: entry.snapshot.shiftStart, end: end, fallback: now))"
-    }
-}
-
-private struct PayScopeNextShiftWidgetContent: View {
-    @Environment(\.widgetFamily) private var family
-
-    let entry: PayScopeRectangularEntry
-
-    private var accent: Color {
-        homeWidgetAccentColor(from: entry.snapshot.themeAccentRawValue)
-    }
-
-    var body: some View {
-        TimelineView(.periodic(from: entry.date, by: 1)) { timeline in
-            PayScopeHomeWidgetChrome {
-                if let nextStart = entry.nextShiftStartForDisplay(at: timeline.date) {
-                    nextShiftContent(start: nextStart, now: timeline.date)
-                } else if entry.isActive(at: timeline.date) {
-                    activeFallback(at: timeline.date)
-                } else if entry.isAllDayStatus(at: timeline.date) {
-                    allDayFallback
-                } else {
-                    emptyContent
-                }
-            }
-        }
-    }
-
-    private func nextShiftContent(start: Date, now: Date) -> some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "Nächste", subtitle: entry.displayTitle, icon: "calendar.badge.clock", accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("in")
-                        .font(.system(size: 10, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.muted)
-
-                    RemainingTimerText(end: start)
-                        .font(.system(size: family == .systemSmall ? 27 : 42, weight: .black, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.44)
-                }
-            }
-
-            HStack(spacing: 7) {
-                miniMetric(title: "Start", value: nextShiftInlineString(start), icon: "clock.fill")
-                if family != .systemSmall {
-                    miniMetric(title: "Heute", value: entry.workedTitle(at: now), icon: "briefcase.fill")
-                }
-            }
-        }
-    }
-
-    private func activeFallback(at now: Date) -> some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "Nächste", subtitle: "läuft gerade", icon: entry.displayIcon, accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Jetzt")
-                        .font(.system(size: family == .systemSmall ? 29 : 42, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-
-                    Text(activeEndText(at: now))
-                        .font(.system(size: family == .systemSmall ? 11 : 14, weight: .black, design: .rounded).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
-                }
-            }
-
-            if let nextStart = entry.snapshot.nextShiftStart {
-                miniMetric(title: "Danach", value: nextShiftInlineString(nextStart), icon: "calendar")
-            }
-        }
-    }
-
-    private var allDayFallback: some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "Heute", subtitle: "Ganztag", icon: entry.displayIcon, accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.18) {
-                Text(entry.displayTitle)
-                    .font(.system(size: family == .systemSmall ? 27 : 40, weight: .black, design: .rounded))
-                    .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.56)
-            }
-        }
-    }
-
-    private var emptyContent: some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "Nächste", subtitle: nil, icon: "calendar.badge.clock", accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.14) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Keine")
-                        .font(.system(size: family == .systemSmall ? 30 : 42, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-
-                    Text("Schicht geplant")
-                        .font(.system(size: family == .systemSmall ? 11 : 13, weight: .bold, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.secondary)
-                        .lineLimit(1)
-                }
-            }
-        }
-    }
-
-    private func miniMetric(title: String, value: String, icon: String) -> some View {
-        PayScopeHomeLayerCard(accent: accent, prominence: 0.10) {
-            HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .black))
-                    .foregroundStyle(accent)
-                    .frame(width: 13)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 9, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.muted)
-                        .lineLimit(1)
-
-                    Text(value)
-                        .font(.system(size: family == .systemSmall ? 10 : 12, weight: .black, design: .rounded).monospacedDigit())
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.56)
-                }
-            }
-        }
-    }
-
-    private func activeEndText(at now: Date) -> String {
-        guard let end = entry.snapshot.shiftEnd else {
-            return "läuft gerade"
-        }
-
-        return "bis \(endTimeString(start: entry.snapshot.shiftStart, end: end, fallback: now))"
-    }
-}
-
-private struct PayScopeTodayPayWidgetContent: View {
-    @Environment(\.widgetFamily) private var family
-
-    let entry: PayScopeRectangularEntry
-
-    private var accent: Color {
-        homeWidgetAccentColor(from: entry.snapshot.themeAccentRawValue)
-    }
-
-    var body: some View {
-        TimelineView(.periodic(from: entry.date, by: 1)) { timeline in
-            PayScopeHomeWidgetChrome {
-                payContent(at: timeline.date)
-            }
-        }
-    }
-
-    private func payContent(at now: Date) -> some View {
-        VStack(alignment: .leading, spacing: family == .systemSmall ? 7 : 9) {
-            PayScopeHomeWidgetHeader(title: "Lohn", subtitle: "Heute", icon: "eurosign.circle.fill", accent: accent)
-
-            PayScopeHomeLayerCard(accent: accent, prominence: 0.18) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(currencyString(cents: entry.snapshot.completedPayCents ?? 0))
-                        .font(.system(size: family == .systemSmall ? 27 : 42, weight: .black, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.44)
-
-                    Text(workedSubtitle(at: now))
-                        .font(.system(size: family == .systemSmall ? 10 : 13, weight: .black, design: .rounded).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.58)
-                }
-            }
-
-            if entry.isActive(at: now) {
-                hybridLayer(title: "Aktuell", value: activeEndText(at: now), icon: entry.displayIcon)
-            } else if let nextStart = entry.nextShiftStartForDisplay(at: now) {
-                hybridLayer(title: "Nächste", value: nextShiftInlineString(nextStart), icon: "calendar.badge.clock")
-            } else if entry.isAllDayStatus(at: now) {
-                hybridLayer(title: "Heute", value: "Ganztag", icon: entry.displayIcon)
-            } else {
-                hybridLayer(title: "Status", value: "frei", icon: "moon.zzz.fill")
-            }
-        }
-    }
-
-    private func workedSubtitle(at now: Date) -> String {
-        let seconds = entry.workedSeconds(at: now)
-
-        guard seconds > 0 else {
-            return "noch keine Arbeitszeit"
-        }
-
-        return "\(hhmmString(from: seconds)) h gearbeitet"
-    }
-
-    private func activeEndText(at now: Date) -> String {
-        guard let end = entry.snapshot.shiftEnd else {
-            return "läuft"
-        }
-
-        return "bis \(endTimeString(start: entry.snapshot.shiftStart, end: end, fallback: now))"
-    }
-
-    private func hybridLayer(title: String, value: String, icon: String) -> some View {
-        PayScopeHomeLayerCard(accent: accent, prominence: 0.10) {
-            HStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 11, weight: .black))
-                    .foregroundStyle(accent)
-                    .frame(width: 14)
-
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title)
-                        .font(.system(size: 9, weight: .black, design: .rounded))
-                        .foregroundStyle(PayScopeHomeWidgetStyle.muted)
-                        .lineLimit(1)
-
-                    Text(value)
-                        .font(.system(size: family == .systemSmall ? 11 : 13, weight: .black, design: .rounded).monospacedDigit())
-                        .foregroundStyle(PayScopeHomeWidgetStyle.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.56)
-                }
-            }
-        }
     }
 }
 
@@ -2041,33 +708,26 @@ private struct PayScopeLiveActivityLockScreenContent: View {
                 Spacer(minLength: 8)
             }
 
-            HStack(alignment: .bottom, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text(hhmmString(from: context.state.workedTodaySeconds))
                         .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
                         .foregroundStyle(Color.primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.66)
-
-                    Text("Stunden")
-                        .font(.system(size: 9, weight: .regular))
-                        .foregroundStyle(Color.primary.opacity(0.36))
+                    Text("h")
+                        .font(.system(size: 18, weight: .bold, design: .rounded))
+                        .foregroundStyle(Color.primary.opacity(0.52))
                 }
                 .layoutPriority(2)
 
                 Spacer(minLength: 10)
 
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(currencyString(cents: context.state.completedPayCents))
-                        .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.62)
-
-                    Text("Geld")
-                        .font(.system(size: 9, weight: .regular))
-                        .foregroundStyle(Color.primary.opacity(0.36))
-                }
+                Text(currencyString(cents: context.state.completedPayCents))
+                    .font(.system(size: 22, weight: .bold, design: .rounded).monospacedDigit())
+                    .foregroundStyle(accent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.62)
             }
         }
     }
@@ -2285,89 +945,260 @@ private struct PayScopeLiveActivityLockScreenContent: View {
 
 }
 
-private struct PayScopeIslandShiftSchedule: View {
-    let context: ActivityViewContext<PayScope_WidgetsAttributes>
+/// Die ausgeklappte Dynamic Island, eine View pro Region. Symbol und Zeit beginnen neben der Kamera, der Name direkt
+/// darunter. Beide Textspalten haben immer zwei Zeilen, damit links und rechts auf gleicher Höhe stehen.
+private enum PayScopeIsland {
+    static let symbolSize: CGFloat = 68
+    /// Von der Oberkante des Symbols bis zur Unterkante der Textzeilen. `.trailing` beginnt höher als `.center`.
+    static let textHeight: CGFloat = 59
+    /// Timer-Texte nehmen sonst die ganze Breite ein und schieben den Namen weg. Reicht für "12:34:56".
+    static let timerWidth: CGFloat = 90
 
-    var body: some View {
-        let start = context.attributes.timelineStart
-        VStack(alignment: .trailing, spacing: 2) {
-            ViewThatFits(in: .horizontal) {
-                Text(start.formatted(.dateTime.weekday(.wide).day().month(.twoDigits).locale(Locale(identifier: "de_DE"))))
-                    .fixedSize()
-                Text(nextShiftShortWeekdayDateString(start))
-            }
-            .font(.subheadline.weight(.semibold))
+    static func shiftName(_ context: ActivityViewContext<PayScope_WidgetsAttributes>) -> String {
+        context.attributes.title
+            .replacingOccurrences(of: " heute", with: "")
+            .replacingOccurrences(of: " läuft", with: "")
+    }
 
-            Text(shiftArrowRangeString(start: start, end: context.attributes.timelineEnd))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
+    /// Leer für heute, "Mo" innerhalb der nächsten Woche, sonst "28.12.".
+    static func dayPrefix(_ date: Date, now: Date = .now) -> String {
+        let calendar = Calendar.current
+        let days = calendar.dateComponents(
+            [.day],
+            from: calendar.startOfDay(for: now),
+            to: calendar.startOfDay(for: date)
+        ).day ?? 0
+        if days == 0 { return "" }
+        guard (1...6).contains(days) else { return "\(nextShiftAbsoluteDateString(date)) " }
+
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.timeZone = TimeZone.current
+        formatter.dateFormat = "EEEEEE"
+        return "\(formatter.string(from: date)) "
+    }
+
+    static func isFarAway(_ date: Date) -> Bool {
+        date.timeIntervalSinceNow >= 24 * 3600
+    }
+
+    struct Symbol: View {
+        let context: ActivityViewContext<PayScope_WidgetsAttributes>
+
+        var body: some View {
+            let phase = liveActivityPhase(for: context)
+            let start = context.attributes.timelineStart
+            let end = context.attributes.timelineEnd
+            let showsProgress = phase == .active && context.state.isTimedShift != false && end > start
+            let inset = showsProgress ? PayScopeSquirkleProgress.line + 3 : 0
+            let tile = PayScopeIsland.symbolSize - 2 * inset
+            let accent = liveActivityAccent(for: context.state)
+
+            Image(systemName: iconName(for: phase))
+                .font(.system(size: tile * 0.46, weight: .semibold))
+                .foregroundStyle(accent)
+                .frame(width: tile, height: tile)
+                .background(accent.opacity(0.18), in: RoundedRectangle(cornerRadius: tile * 0.32))
+                .frame(width: PayScopeIsland.symbolSize, height: PayScopeIsland.symbolSize)
+                .overlay {
+                    if showsProgress {
+                        // Gleicher Mittelpunkt für beide Rundungen, damit der Abstand gleich bleibt.
+                        PayScopeSquirkleProgress(
+                            interval: start...end,
+                            tint: accent,
+                            size: PayScopeIsland.symbolSize,
+                            radius: tile * 0.32 + inset
+                        )
+                    }
+                }
+                .accessibilityHidden(true)
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
-        .frame(minHeight: 42, alignment: .trailing)
+
+        private func iconName(for phase: LiveActivityPhase) -> String {
+            if phase == .completed { return "checkmark" }
+            return context.state.isPaused ? "pause.fill" : context.state.shiftCategoryIcon
+        }
+    }
+
+    struct Name: View {
+        let context: ActivityViewContext<PayScope_WidgetsAttributes>
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                Text(detail)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
+
+        private var title: String {
+            let name = PayScopeIsland.shiftName(context)
+            return liveActivityPhase(for: context) == .completed ? "\(name) beendet" : name
+        }
+
+        private var detail: String {
+            let start = context.attributes.timelineStart
+            let range = "\(timeString(start)) – \(endTimeString(start: start, end: context.attributes.timelineEnd, fallback: context.attributes.timelineEnd))"
+
+            switch liveActivityPhase(for: context) {
+            case .completed:
+                guard let next = context.state.nextShiftStart else { return "Nichts geplant" }
+                return "Nächste \(PayScopeIsland.dayPrefix(next))\(timeString(next))"
+            case .active:
+                return context.state.isTimedShift == false ? nextShiftShortWeekdayDateString(start) : range
+            case .upcoming:
+                // Weit entfernte Schichten zeigen ihren Tag schon rechts.
+                return PayScopeIsland.isFarAway(start) ? range : PayScopeIsland.dayPrefix(start) + range
+            }
+        }
+    }
+
+    struct Status: View {
+        let context: ActivityViewContext<PayScope_WidgetsAttributes>
+
+        var body: some View {
+            VStack(alignment: .trailing, spacing: 2) {
+                primary
+                    .font(.system(.title3, design: .rounded, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(liveActivityAccent(for: context.state))
+                Text(secondary)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(minHeight: PayScopeIsland.textHeight, alignment: .bottom)
+            .accessibilityElement(children: .combine)
+        }
+
+        @ViewBuilder
+        private var primary: some View {
+            let start = context.attributes.timelineStart
+            let end = context.attributes.timelineEnd
+
+            switch liveActivityPhase(for: context) {
+            case .completed:
+                Text(currencyString(cents: context.state.completedPayCents))
+            case .upcoming:
+                if PayScopeIsland.isFarAway(start) {
+                    Text(timeString(start))
+                } else {
+                    timer(RemainingTimerText(end: start))
+                }
+            case .active:
+                if context.state.isTimedShift == false {
+                    Text(currencyString(cents: context.state.completedPayCents))
+                } else if context.state.isPaused, let pauseStartedAt = context.state.pauseStartedAt {
+                    timer(PauseTimerText(start: pauseStartedAt, end: max(pauseStartedAt, end)))
+                } else {
+                    timer(RemainingTimerText(end: end))
+                }
+            }
+        }
+
+        private var secondary: String {
+            switch liveActivityPhase(for: context) {
+            case .completed:
+                return compactHourDurationString(from: context.state.workedTodaySeconds)
+            case .upcoming:
+                let start = context.attributes.timelineStart
+                return PayScopeIsland.isFarAway(start) ? nextShiftShortWeekdayDateString(start) : "bis Start"
+            case .active:
+                if context.state.isTimedShift == false {
+                    return compactHourDurationString(from: context.state.workedTodaySeconds)
+                }
+                return context.state.isPaused ? "Pause" : "übrig"
+            }
+        }
+
+        private func timer(_ text: some View) -> some View {
+            text
+                .multilineTextAlignment(.trailing)
+                .frame(width: PayScopeIsland.timerWidth, alignment: .trailing)
+        }
     }
 }
 
-private struct PayScopeIslandStaticStatus: View {
-    let context: ActivityViewContext<PayScope_WidgetsAttributes>
+/// Fortschritt als Squirkle, im Uhrzeigersinn ab der oberen Mitte. Ohne Push laufen in einer Live Activity nur
+/// Systemansichten weiter. Deshalb ist jede Seite eine lineare `ProgressView` mit ihrem Anteil der Zeit, auf den Umriss
+/// maskiert.
+private struct PayScopeSquirkleProgress: View {
+    let interval: ClosedRange<Date>
+    let tint: Color
+    let size: CGFloat
+    let radius: CGFloat
+    static let line: CGFloat = 3.5
 
-    private var accent: Color {
-        liveActivityAccent(for: context.state)
+    /// Von der Mitte der Oberkante einmal herum: halbe Seite, drei Seiten, halbe Seite.
+    private struct Side: Identifiable {
+        let id: Int
+        let time: ClosedRange<Double>
+        let from, to: CGFloat
     }
+
+    private static let sides = [
+        Side(id: 0, time: 0...0.125, from: 0.5, to: 1),
+        Side(id: 1, time: 0.125...0.375, from: 0, to: 1),
+        Side(id: 2, time: 0.375...0.625, from: 0, to: 1),
+        Side(id: 3, time: 0.625...0.875, from: 0, to: 1),
+        Side(id: 4, time: 0.875...1, from: 0, to: 0.5),
+    ]
 
     var body: some View {
-        staticStatusContent
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        ZStack {
+            ForEach(Self.sides) { side in
+                bar(side)
+                    .rotationEffect(.degrees(Double(side.id) * 90))
+                    .zIndex(-Double(side.id))
+            }
+        }
+        .frame(width: size, height: size)
+        .mask { RoundedRectangle(cornerRadius: radius).strokeBorder(lineWidth: Self.line) }
+        .environment(\.layoutDirection, .leftToRight)
+        .accessibilityHidden(true)
     }
 
-    private var staticStatusContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: context.state.shiftCategoryIcon)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(accent)
+    /// Als Oberseite gezeichnet. Der Balken ist dick genug, um in die runden Ecken zu reichen.
+    private func bar(_ side: Side) -> some View {
+        // Der Umriss verlässt die Kante vor der Ecke, die runden Balkenenden bleiben unsichtbar.
+        let start = side.from == 0 ? 4 : size * side.from - 2
+        let end = side.to == 1 ? size - 4 : size * side.to + 2
+        return ProgressView(timerInterval: time(side.time), countsDown: false) {} currentValueLabel: {}
+            .progressViewStyle(.linear)
+            .tint(tint)
+            .frame(width: end - start, height: 4)
+            .scaleEffect(y: 4, anchor: .top)
+            .offset(x: start)
+            .frame(width: size, height: size, alignment: .topLeading)
+            .mask { Wedge(from: side.from, to: side.to) }
+    }
 
-                Text(context.attributes.title)
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+    private func time(_ part: ClosedRange<Double>) -> ClosedRange<Date> {
+        let length = interval.upperBound.timeIntervalSince(interval.lowerBound)
+        return interval.lowerBound + length * part.lowerBound...interval.lowerBound + length * part.upperBound
+    }
 
-                Spacer(minLength: 8)
-            }
+    /// Der Teil des Quadrats zwischen Oberkante und Mitte, minimal breiter, damit keine Lücken entstehen.
+    private struct Wedge: Shape {
+        let from, to: CGFloat
 
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(hhmmString(from: context.state.workedTodaySeconds))
-                        .font(.system(size: 26, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(accent)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.58)
-
-                    Text("Stunden")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.white.opacity(0.36))
-                }
-                .layoutPriority(2)
-
-                Spacer(minLength: 10)
-
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(currencyString(cents: context.state.completedPayCents))
-                        .font(.system(size: 16, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.68)
-
-                    Text("Geld")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.white.opacity(0.36))
-                }
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                path.move(to: CGPoint(x: rect.width * from, y: 0))
+                path.addLine(to: CGPoint(x: rect.width * to + (to == 1 ? 0.5 : 0), y: 0))
+                path.addLine(to: CGPoint(x: rect.midX + (to == 1 ? 0.5 : 0), y: rect.midY))
+                path.closeSubpath()
             }
         }
     }
-
 }
 
 private func liveActivityPill(
@@ -2546,253 +1377,6 @@ private struct PayScopeLockScreenCountdownRing: View {
     }
 }
 
-private struct PayScopeLiveActivityDynamicIslandLeadingContent: View {
-    let context: ActivityViewContext<PayScope_WidgetsAttributes>
-
-    private var accent: Color {
-        liveActivityAccent(for: context.state)
-    }
-
-    var body: some View {
-        switch liveActivityPhase(for: context) {
-        case .completed:
-            HStack(spacing: 7) {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 17, weight: .black))
-                    .foregroundStyle(accent)
-
-                Text("Fertig")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-            }
-        case .upcoming:
-            HStack(spacing: 7) {
-                Image(systemName: context.state.shiftCategoryIcon)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(accent)
-                    .frame(width: 17)
-
-                Text("Nächste")
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-            }
-        case .active:
-            HStack(spacing: 7) {
-                Image(systemName: context.state.isPaused ? "pause.fill" : context.state.shiftCategoryIcon)
-                    .font(.system(size: 13, weight: .black))
-                    .foregroundStyle(accent)
-                    .frame(width: 16)
-
-                Text(dynamicIslandShiftTitle)
-                    .font(.system(size: 12, weight: .bold, design: .rounded))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var dynamicIslandShiftTitle: String {
-        context.attributes.title
-            .replacingOccurrences(of: " heute", with: "")
-            .replacingOccurrences(of: " läuft", with: "")
-    }
-}
-
-private struct PayScopeLiveActivityDynamicIslandCenterContent: View {
-    let context: ActivityViewContext<PayScope_WidgetsAttributes>
-
-    private var accent: Color {
-        liveActivityAccent(for: context.state)
-    }
-
-    var body: some View {
-        if liveActivityPhase(for: context) == .upcoming {
-            VStack(spacing: 0) {
-                Text("Dauer")
-                    .font(.system(size: 8, weight: .bold, design: .rounded))
-                    .textCase(.uppercase)
-                    .foregroundStyle(.white.opacity(0.42))
-
-                Text(compactHourDurationString(from: upcomingDurationSeconds))
-                    .font(.system(size: 14, weight: .black, design: .rounded).monospacedDigit())
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-            }
-        }
-    }
-
-    private var upcomingDurationSeconds: Int {
-        max(0, Int(context.attributes.timelineEnd.timeIntervalSince(context.attributes.timelineStart)))
-    }
-}
-
-private struct PayScopeLiveActivityDynamicIslandTrailingContent: View {
-    let context: ActivityViewContext<PayScope_WidgetsAttributes>
-
-    private var accent: Color {
-        liveActivityAccent(for: context.state)
-    }
-
-    var body: some View {
-        switch liveActivityPhase(for: context) {
-        case .completed:
-            VStack(alignment: .trailing, spacing: 1) {
-                Text(currencyString(cents: context.state.completedPayCents))
-                    .font(.caption.monospacedDigit().weight(.black))
-                    .foregroundStyle(accent)
-            }
-        case .upcoming:
-            VStack(alignment: .trailing, spacing: 1) {
-                Text("Start in")
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
-                RemainingTimerText(end: context.attributes.timelineStart)
-                    .font(.system(size: 15, weight: .black, design: .rounded).monospacedDigit())
-            }
-            .foregroundStyle(accent)
-            .lineLimit(1)
-            .minimumScaleFactor(0.58)
-            .multilineTextAlignment(.trailing)
-            .frame(width: 100, alignment: .trailing)
-        case .active:
-            activeCountdown
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-    }
-
-    @ViewBuilder
-    private var activeCountdown: some View {
-        if context.state.isTimedShift == false {
-            Text("offen")
-                .font(.system(size: 15, weight: .black, design: .rounded).monospacedDigit())
-                .foregroundStyle(accent)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-        } else {
-            RemainingTimerText(end: context.attributes.timelineEnd)
-                .font(.system(size: 15, weight: .black, design: .rounded).monospacedDigit())
-                .foregroundStyle(accent)
-                .lineLimit(1)
-                .minimumScaleFactor(0.58)
-        }
-    }
-}
-
-private struct PayScopeLiveActivityDynamicIslandBottomContent: View {
-    let context: ActivityViewContext<PayScope_WidgetsAttributes>
-
-    private var accent: Color {
-        liveActivityAccent(for: context.state)
-    }
-
-    var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { timeline in
-            content(at: timeline.date)
-        }
-    }
-
-    @ViewBuilder
-    private func content(at now: Date) -> some View {
-        switch liveActivityPhase(for: context, now: now) {
-        case .completed:
-            completedSummary
-        case .upcoming:
-            upcomingSummary
-        case .active:
-            activeSummary(now: now)
-        }
-    }
-
-    private func activeSummary(now: Date) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            PayScopeLiveActivityProgressBar(
-                accent: accent,
-                progress: liveActivityProgress(for: context, now: now),
-                timerInterval: context.attributes.timelineStart...context.attributes.timelineEnd,
-                height: 3.5
-            )
-
-            HStack(alignment: .firstTextBaseline) {
-                Text("Start \(timeString(context.attributes.timelineStart))")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Text("Ende \(activeEndTimeText)")
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.62))
-            .lineLimit(1)
-            .minimumScaleFactor(0.72)
-
-        }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var activeEndTimeText: String {
-        if context.state.isTimedShift == false {
-            return "offen"
-        }
-
-        return endTimeString(
-            start: context.attributes.timelineStart,
-            end: context.attributes.timelineEnd,
-            fallback: context.attributes.timelineEnd
-        )
-    }
-
-    private var upcomingSummary: some View {
-        Text("\(upcomingDateText) · Start \(timeString(context.attributes.timelineStart))")
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .foregroundStyle(.white.opacity(0.62))
-            .lineLimit(1)
-            .minimumScaleFactor(0.72)
-            .padding(.horizontal, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var upcomingShiftTitle: String {
-        context.attributes.title
-            .replacingOccurrences(of: " heute", with: "")
-            .replacingOccurrences(of: " läuft", with: "")
-    }
-
-    private var upcomingDateText: String {
-        nextShiftShortWeekdayDateString(context.attributes.timelineStart)
-    }
-
-    private var completedSummary: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-            Image(systemName: "calendar.badge.clock")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(accent)
-                .frame(width: 14)
-
-            Text(completedNextShiftSummary)
-                .layoutPriority(1)
-        }
-        .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
-        .foregroundStyle(.white.opacity(0.58))
-        .lineLimit(1)
-        .minimumScaleFactor(0.72)
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var completedNextShiftSummary: String {
-        guard let nextShiftStart = context.state.nextShiftStart else {
-            return "Keine nächste Schicht"
-        }
-
-        return "Nächste \(nextShiftInlineString(nextShiftStart))"
-    }
-}
-
 extension PayScope_WidgetsAttributes {
     fileprivate static var previewActive: PayScope_WidgetsAttributes {
         PayScope_WidgetsAttributes(
@@ -2935,6 +1519,24 @@ extension PayScope_WidgetsAttributes.ContentState {
     PayScope_WidgetsAttributes.ContentState.upcoming
 }
 
+#Preview("Dynamic Island – laufend", as: .dynamicIsland(.expanded), using: PayScope_WidgetsAttributes.previewActive) {
+    PayScope_WidgetsLiveActivity()
+} contentStates: {
+    PayScope_WidgetsAttributes.ContentState.active
+}
+
+#Preview("Dynamic Island – beendet", as: .dynamicIsland(.expanded), using: PayScope_WidgetsAttributes.previewCompleted) {
+    PayScope_WidgetsLiveActivity()
+} contentStates: {
+    PayScope_WidgetsAttributes.ContentState.completed
+}
+
+#Preview("Dynamic Island – Ganztagsstatus", as: .dynamicIsland(.expanded), using: PayScope_WidgetsAttributes.previewAllDay) {
+    PayScope_WidgetsLiveActivity()
+} contentStates: {
+    PayScope_WidgetsAttributes.ContentState.allDay
+}
+
 #Preview("Lock Screen – laufend", as: .content, using: PayScope_WidgetsAttributes.previewActive) {
     PayScope_WidgetsLiveActivity()
 } contentStates: {
@@ -2963,73 +1565,6 @@ extension PayScope_WidgetsAttributes.ContentState {
     PayScope_WidgetsLiveActivity()
 } contentStates: {
     PayScope_WidgetsAttributes.ContentState.allDay
-}
-
-#Preview("Rectangular Lock Screen", as: .accessoryRectangular) {
-    PayScope_WidgetsRectangularLockScreen()
-} timeline: {
-    PayScopeRectangularEntry.previewActive(date: .now)
-    PayScopeRectangularEntry.previewLongDuration(date: .now)
-    PayScopeRectangularEntry.previewNextShift(date: .now)
-    PayScopeRectangularEntry.previewEmpty(date: .now)
-}
-
-
-#Preview("Inline Lock Screen", as: .accessoryInline) {
-    PayScope_WidgetsInlineLockScreen()
-} timeline: {
-    PayScopeRectangularEntry.previewActive(date: .now)
-    PayScopeRectangularEntry.previewLongDuration(date: .now)
-    PayScopeRectangularEntry.previewNextShift(date: .now)
-    PayScopeRectangularEntry.previewEmpty(date: .now)
-}
-
-#Preview("Schicht jetzt Small", as: .systemSmall) {
-    PayScope_CurrentShiftCardWidget()
-} timeline: {
-    PayScopeRectangularEntry.previewActive(date: .now)
-    PayScopeRectangularEntry.previewNextShift(date: .now)
-    PayScopeRectangularEntry.previewEmpty(date: .now)
-}
-
-#Preview("Schicht jetzt Medium", as: .systemMedium) {
-    PayScope_CurrentShiftCardWidget()
-} timeline: {
-    PayScopeRectangularEntry.previewActive(date: .now)
-    PayScopeRectangularEntry.previewNextShift(date: .now)
-    PayScopeRectangularEntry.previewEmpty(date: .now)
-}
-
-#Preview("Nächste Schicht Small", as: .systemSmall) {
-    PayScope_NextShiftWidget()
-} timeline: {
-    PayScopeRectangularEntry.previewNextShift(date: .now)
-    PayScopeRectangularEntry.previewActive(date: .now)
-    PayScopeRectangularEntry.previewEmpty(date: .now)
-}
-
-#Preview("Nächste Schicht Medium", as: .systemMedium) {
-    PayScope_NextShiftWidget()
-} timeline: {
-    PayScopeRectangularEntry.previewNextShift(date: .now)
-    PayScopeRectangularEntry.previewActive(date: .now)
-    PayScopeRectangularEntry.previewEmpty(date: .now)
-}
-
-#Preview("Lohn heute Small", as: .systemSmall) {
-    PayScope_TodayPayWidget()
-} timeline: {
-    PayScopeRectangularEntry.previewActive(date: .now)
-    PayScopeRectangularEntry.previewLongDuration(date: .now)
-    PayScopeRectangularEntry.previewEmpty(date: .now)
-}
-
-#Preview("Lohn heute Medium", as: .systemMedium) {
-    PayScope_TodayPayWidget()
-} timeline: {
-    PayScopeRectangularEntry.previewActive(date: .now)
-    PayScopeRectangularEntry.previewLongDuration(date: .now)
-    PayScopeRectangularEntry.previewEmpty(date: .now)
 }
 
 private struct PayScopeLiveActivityMainView: View {
@@ -3257,14 +1792,6 @@ private func liveAccentColor(from rawValue: String) -> Color {
     }
 }
 
-private func homeWidgetAccentColor(from rawValue: String) -> Color {
-    if rawValue == "monochrome" {
-        return .white
-    }
-
-    return liveAccentColor(from: rawValue)
-}
-
 private func liveActivityAccent(for state: PayScope_WidgetsAttributes.ContentState) -> Color {
     liveAccentColor(from: state.shiftCategoryColorRawValue ?? "monochrome")
 }
@@ -3282,23 +1809,6 @@ private func hhmmssString(from seconds: Int) -> String {
     let minutes = (safe % 3600) / 60
     let secs = safe % 60
     return String(format: "%02d:%02d:%02d", hours, minutes, secs)
-}
-
-private func shortClockString(from seconds: Int) -> String {
-    let safe = max(0, seconds)
-    let hours = safe / 3600
-    let minutes = (safe % 3600) / 60
-    let secs = safe % 60
-
-    if hours > 0 {
-        return String(format: "%d:%02d:%02d", hours, minutes, secs)
-    }
-
-    return String(format: "%02d:%02d", minutes, secs)
-}
-
-private func compactRemainingString(to end: Date, from now: Date) -> String {
-    shortClockString(from: Int(max(0, end.timeIntervalSince(now))))
 }
 
 private func currencyString(cents: Int) -> String {
@@ -3396,33 +1906,6 @@ private func endTimeWithUnitString(start: Date?, end: Date?, fallback: Date) -> 
 
 private func nextShiftDateString(_ date: Date) -> String {
     return nextShiftAbsoluteWeekdayDateString(date)
-}
-
-private func nextShiftInlineString(_ date: Date) -> String {
-    if Calendar.current.isDate(date, inSameDayAs: .now) {
-        return timeString(date)
-    }
-
-    let dayLabel = nextShiftDayLabel(date) ?? nextShiftAbsoluteDateString(date)
-    return "\(dayLabel) - \(timeString(date))"
-}
-
-private func allDayStatusInlineString(title: String, date: Date?) -> String {
-    guard let date else { return title }
-    let dayLabel = nextShiftDayLabel(date) ?? nextShiftAbsoluteDateString(date)
-    return "\(title) - \(dayLabel)"
-}
-
-private func allDayStatusDateString(_ date: Date) -> String {
-    if let dayLabel = nextShiftDayLabel(date) {
-        return "\(dayLabel), \(nextShiftAbsoluteDateString(date))"
-    }
-
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "de_DE")
-    formatter.timeZone = TimeZone.current
-    formatter.dateFormat = "EEE, dd.MM."
-    return formatter.string(from: date)
 }
 
 private func nextShiftDayLabel(_ date: Date, now: Date = .now) -> String? {

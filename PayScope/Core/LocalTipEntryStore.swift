@@ -13,9 +13,10 @@ private struct LocalSyncedTipMarker: Codable, Equatable {
 final class LocalTipEntryStore {
     static let shared = LocalTipEntryStore()
 
-    private let queue = DispatchQueue(label: "LocalTipEntryStore.queue")
-    private let fileManager = FileManager.default
-    private let directoryURL: URL
+    nonisolated private let queue = DispatchQueue(label: "LocalTipEntryStore.queue")
+    // FileManager.default is thread-safe.
+    nonisolated(unsafe) private let fileManager = FileManager.default
+    nonisolated private let directoryURL: URL
 
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -23,7 +24,7 @@ final class LocalTipEntryStore {
         return encoder
     }()
 
-    private let decoder: JSONDecoder = {
+    nonisolated private let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder
@@ -45,6 +46,15 @@ final class LocalTipEntryStore {
         queue.sync {
             loadAllEntries()
                 .filter { interval.contains($0.date) }
+        }
+    }
+
+    /// Reads and decodes on the store's queue, so scrolling never waits for files.
+    func loadAllInBackground(in interval: DateInterval) async -> [TipEntry] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.loadAllEntries().filter { interval.contains($0.date) })
+            }
         }
     }
 
@@ -161,7 +171,7 @@ final class LocalTipEntryStore {
         }
     }
 
-    private func loadAllEntries() -> [TipEntry] {
+    nonisolated private func loadAllEntries() -> [TipEntry] {
         guard let files = try? fileManager.contentsOfDirectory(at: directoryURL, includingPropertiesForKeys: nil) else {
             return []
         }

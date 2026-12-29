@@ -69,7 +69,7 @@ private struct TodayFocusContent: View {
         .onReceive(refreshTimer) { value in
             now = value
         }
-        .animation(.snappy(duration: 0.35), value: focusAccentAnimationKey)
+        .animation(PayScopeMotion.standard, value: focusAccentAnimationKey)
     }
 
     private var focusContent: some View {
@@ -96,10 +96,10 @@ private struct TodayFocusContent: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
                 Text(focusStatusValue)
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .payScopeFont(size: 30, weight: .bold, relativeTo: .title)
                     .monospacedDigit()
                     .foregroundStyle(focusAccentColor)
-                    .contentTransition(.numericText())
+                    .payScopeNumericTransition(value: focusStatusValue)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
@@ -178,7 +178,7 @@ private struct TodayFocusContent: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .payScopeFont(size: 24, weight: .bold, relativeTo: .title2)
                 .monospacedDigit()
                 .foregroundStyle(focusAccentColor)
         }
@@ -484,7 +484,7 @@ private struct TodayFocusContent: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(workedDisplayLabel)
-                    .font(.system(size: isCompact ? 34 : 44, weight: .black, design: .rounded))
+                    .payScopeFont(size: isCompact ? 34 : 44, weight: .black, relativeTo: .largeTitle)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.62)
@@ -958,7 +958,7 @@ private struct TodayFocusContent: View {
                 .textCase(.uppercase)
                 .foregroundStyle(.secondary.opacity(0.78))
             Text(value)
-                .font(.system(size: isCompact ? 30 : 38, weight: .black, design: .rounded))
+                .payScopeFont(size: isCompact ? 30 : 38, weight: .black, relativeTo: .largeTitle)
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.58)
@@ -1083,14 +1083,14 @@ private struct ArcProgressCard: View {
                 Spacer()
                 Text(endLabel)
             }
-            .font(.system(size: 12, weight: .bold, design: .rounded))
+            .payScopeFont(size: 12, weight: .bold, relativeTo: .caption)
             .foregroundStyle(accent.opacity(0.78))
             .monospacedDigit()
             .padding(.top, 6)
 
             VStack(spacing: 4) {
                 Text(elapsedLabel)
-                    .font(.system(size: 38, weight: .black, design: .rounded))
+                    .payScopeFont(size: 38, weight: .black, relativeTo: .largeTitle)
                     .foregroundStyle(accent)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -1098,7 +1098,7 @@ private struct ArcProgressCard: View {
                     .payScopeNumericTransition(value: elapsedLabel)
 
                 Text(remainingLabel)
-                    .font(.system(size: 13, design: .rounded).weight(.semibold))
+                    .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
@@ -1212,7 +1212,7 @@ private struct ShiftBadge: View {
                 .fill(accent)
                 .frame(width: 7, height: 7)
             Text("\(label) · \(totalHoursLabel) Schicht")
-                .font(.system(size: 12, design: .rounded).weight(.bold))
+                .payScopeFont(size: 12, weight: .bold, relativeTo: .caption)
                 .lineLimit(1)
                 .minimumScaleFactor(0.78)
         }
@@ -1281,7 +1281,7 @@ private struct StatTile: View {
                 )
 
             Text(value)
-                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .payScopeFont(size: 18, weight: .bold, relativeTo: .headline)
                 .foregroundStyle(accentValue ? accent : Color.primary)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -1289,7 +1289,7 @@ private struct StatTile: View {
                 .payScopeNumericTransition(value: value)
 
             Text(label)
-                .font(.system(size: 12, weight: .medium, design: .rounded))
+                .payScopeFont(size: 12, weight: .medium, relativeTo: .caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)

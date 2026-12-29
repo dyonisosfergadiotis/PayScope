@@ -80,6 +80,8 @@ struct CalendarTabView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let localStore = LocalDayEntryStore.shared
     @State private var entries: [DayEntry] = []
     @State private var tipEntries: [TipEntry] = []
@@ -118,6 +120,10 @@ struct CalendarTabView: View {
     @State private var derivedSnapshotTask: Task<Void, Never>?
     @State private var pendingDerivedSnapshotKey = ""
     @State private var calendarViewMode: CalendarViewMode = .month
+    @State private var pagerState = MonthPagerState()
+    @AppStorage(CalendarLayout.storageKey) private var storedLayout = CalendarLayout.month
+    @State private var selectedWeekStart: Date?
+    @Environment(\.self) private var environmentValues
 
     private let service = CalculationService()
     private let holidayImporter = HolidayImportService()
@@ -126,8 +132,7 @@ struct CalendarTabView: View {
     private let calendarCardSpacing: CGFloat = 9
     private let shiftListDayLabelWidth: CGFloat = 52
     private let shiftListVisibleHourCount: CGFloat = 8
-    private let calendarColorAnimation = Animation.smooth(duration: 0.14, extraBounce: 0)
-    private let monthChangeSettlingDelayNanoseconds: UInt64 = 180_000_000
+    private let monthChangeSettlingDelayNanoseconds: UInt64 = 400_000_000
     private static let monthYearFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "de_DE")
@@ -150,19 +155,12 @@ struct CalendarTabView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                if calendarViewMode == .month {
-                    weekdayHeader
+            Group {
+                if layout == .classic {
+                    classicContent
+                } else {
+                    weekBasedContent
                 }
-                calendarSurface
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .padding(.horizontal, calendarContentHorizontalPadding)
-            .padding(.top)
-            .padding(.bottom, 6)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                monthBottomSummaryBar
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -185,8 +183,13 @@ struct CalendarTabView: View {
             .task(id: calendarDerivedSnapshotKey) {
                 scheduleCalendarDerivedSnapshotRecompute(key: calendarDerivedSnapshotKey)
             }
-            .onChange(of: displayedMonth.startOfMonthLocal()) { _, _ in
+            .onChange(of: displayedMonth.startOfMonthLocal()) { _, month in
                 selectedPopoverDay = nil
+                closeWeekIfOutside(month)
+            }
+            .onChange(of: storedLayout) { _, _ in
+                selectedPopoverDay = nil
+                selectedWeekStart = nil
             }
             .task {
                 await runInitialLoadingSequence()
@@ -303,11 +306,13 @@ struct CalendarTabView: View {
         }
         .payScopeBackground(accent: settings.themeAccent.color, intensity: 0.92)
         .overlay(
-            Group {
+            ZStack {
                 if isInitialLoading {
-                    splashView
+                    PayScopeLaunchView()
+                        .transition(.opacity)
                 }
             }
+            .animation(PayScopeMotion.fade, value: isInitialLoading)
         )
     }
 
@@ -344,20 +349,34 @@ struct CalendarTabView: View {
         }
     }
 
+    private var classicContent: some View {
+        VStack(spacing: 12) {
+            calendarMonthHeader
+            if calendarViewMode == .month {
+                weekdayHeader
+            }
+            calendarSurface
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.horizontal, calendarContentHorizontalPadding)
+        .padding(.top, 6)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            monthBottomSummaryBar
+        }
+    }
+
     @ToolbarContentBuilder
     private var toolbarItemsCalendarView: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            MonthYearToolbarButton(
-                month: monthYearParts.month,
-                year: monthYearParts.year,
-                accent: settings.themeAccent.color
-            ) {
-                showMonthYearPicker = true
-            }
-            .accessibilityLabel("Monat und Jahr auswählen")
-            .accessibilityValue(germanMonthYear(displayedMonth))
+        if layout == .classic {
+            classicToolbarItems
+        } else {
+            weekBasedToolbarItems
         }
+    }
 
+    @ToolbarContentBuilder
+    private var classicToolbarItems: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             
                 calendarDisplayModeMenu
@@ -383,7 +402,105 @@ struct CalendarTabView: View {
     private var monthYearPickerRange: ClosedRange<Int> {
         let currentYear = Calendar.current.component(.year, from: Date())
         let displayedYear = Calendar.current.component(.year, from: displayedMonth)
-        return min(currentYear, displayedYear) - 25...max(currentYear, displayedYear) + 25
+        let lowerYear = max(min(currentYear, displayedYear) - 25, currentYear - MonthPageID.yearRadius)
+        let upperYear = min(max(currentYear, displayedYear) + 25, currentYear + MonthPageID.yearRadius)
+        return lowerYear...upperYear
+    }
+
+    private var calendarMonthHeader: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Button {
+                showMonthYearPicker = true
+            } label: {
+                CalendarMonthTitle(
+                    month: displayedMonth,
+                    pagerState: pagerState,
+                    formatter: Self.monthYearFormatter
+                )
+            }
+            .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.98, pressedOpacity: 0.6))
+            .accessibilityLabel("Monat und Jahr auswählen")
+            .accessibilityValue(germanMonthYear(displayedMonth))
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 0) {
+                calendarMonthNavButton(systemName: "chevron.left", accessibilityLabel: "Vorheriger Monat") {
+                    shiftDisplayedMonth(by: -1)
+                }
+
+                Divider()
+                    .frame(height: 18)
+
+                calendarMonthNavButton(systemName: "chevron.right", accessibilityLabel: "Nächster Monat") {
+                    shiftDisplayedMonth(by: 1)
+                }
+            }
+            .payScopeNativeGlass(
+                accent: settings.themeAccent.color,
+                in: Capsule(style: .continuous),
+                tintOpacity: 0.07,
+                shadowOpacity: 0.035,
+                isInteractive: true
+            )
+        }
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .padding(.horizontal, 4)
+    }
+
+    private func calendarMonthNavButton(
+        systemName: String,
+        accessibilityLabel: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.88, pressedOpacity: 0.5))
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var isDisplayingCurrentMonth: Bool {
+        Calendar.current.isDate(displayedMonth, equalTo: Date(), toGranularity: .month)
+    }
+
+    private func jumpToCurrentMonth() {
+        let targetMonth = Date().startOfMonthLocal()
+        guard !displayedMonth.startOfMonthLocal().isSameLocalDay(as: targetMonth) else { return }
+
+        selectedPopoverDay = nil
+        beginDisplayedMonthChange(to: targetMonth)
+        displayedMonth = targetMonth
+        ensureBackgroundCloudSyncWindowCovers(month: targetMonth)
+        monthSelectionFeedbackTrigger += 1
+    }
+
+    private var todayBottomBarButton: some View {
+        Button {
+            jumpToCurrentMonth()
+        } label: {
+            Text("Heute")
+                .font(.system(.subheadline, design: .rounded).weight(.semibold))
+                .foregroundStyle(settings.themeAccent.color)
+                .lineLimit(1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+            .payScopeNativeGlass(
+                accent: settings.themeAccent.color,
+                in: Capsule(style: .continuous),
+                tintOpacity: 0.075,
+                shadowOpacity: 0.1,
+                isInteractive: true
+            )
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PayScopePressButtonStyle())
+        .accessibilityLabel("Zum aktuellen Monat springen")
     }
 
     private var calendarDerivedSnapshotKey: String {
@@ -480,22 +597,26 @@ struct CalendarTabView: View {
             calendar: calendar
         )
         let monthSummary = context.periodSummary(from: interval.start, to: monthEnd)
-        let dates = monthDates(for: monthStart, calendar: calendar)
+        // The neighbouring months are visible while paging, so prepare them too.
+        let pagingStart = calendar.date(byAdding: .month, value: -1, to: interval.start) ?? interval.start
+        let pagingEnd = (calendar.date(byAdding: .month, value: 1, to: interval.end) ?? interval.end)
+            .addingTimeInterval(-1)
         let tipCentsByDate = tipTotalsByDate(
             entries: entries,
             tips: tips,
-            monthStart: interval.start,
-            monthEnd: monthEnd,
+            monthStart: pagingStart,
+            monthEnd: pagingEnd,
             calendar: calendar
         )
 
         var dayResultsByDate: [Date: ComputationResult] = [:]
-        for date in dates where calendar.isDate(date, equalTo: monthStart, toGranularity: .month) {
-            let dayDate = date.startOfDayLocal(calendar: calendar)
-            guard let entry = context.entriesByDate[dayDate], isVisibleInCalendarCell(entry) else {
-                continue
+        var pagingDay = pagingStart.startOfDayLocal(calendar: calendar)
+        while pagingDay <= pagingEnd {
+            if let entry = context.entriesByDate[pagingDay], isVisibleInCalendarCell(entry) {
+                dayResultsByDate[pagingDay] = context.dayComputation(for: entry)
             }
-            dayResultsByDate[dayDate] = context.dayComputation(for: entry)
+            guard let nextDay = calendar.date(byAdding: .day, value: 1, to: pagingDay) else { break }
+            pagingDay = nextDay.startOfDayLocal(calendar: calendar)
         }
 
         let monthWeekSummaries = monthWeekHourSummaries(
@@ -519,23 +640,12 @@ struct CalendarTabView: View {
             displayedMonthSummary: monthSummary,
             monthWeekHourSummaries: monthWeekSummaries,
             dayResultsByDate: dayResultsByDate,
-            displayedMonthTipTotalCents: tipCentsByDate.values.reduce(0, +),
+            displayedMonthTipTotalCents: tipCentsByDate.reduce(0) { total, item in
+                item.key >= interval.start && item.key <= monthEnd ? total + item.value : total
+            },
             tipCentsByDate: tipCentsByDate,
             holidayDates: holidayDates
         )
-    }
-
-    nonisolated private static func monthDates(for displayedMonth: Date, calendar: Calendar) -> [Date] {
-        let firstOfMonth = displayedMonth.startOfMonthLocal(calendar: calendar)
-        let weekday = calendar.component(.weekday, from: firstOfMonth)
-        let leadingDayCount = (weekday - calendar.firstWeekday + 7) % 7
-        guard let gridStart = calendar.date(byAdding: .day, value: -leadingDayCount, to: firstOfMonth) else {
-            return []
-        }
-
-        return (0..<42).compactMap { offset in
-            calendar.date(byAdding: .day, value: offset, to: gridStart)
-        }
     }
 
     nonisolated private static func tipTotalsByDate(
@@ -554,15 +664,12 @@ struct CalendarTabView: View {
             totalsByDay[day] = max(totalsByDay[day] ?? 0, amount)
         }
 
+        var tipsByDay: [Date: Int] = [:]
         for tip in tips where tip.date >= monthStart && tip.date <= monthEnd && tip.amountCents > 0 {
-            let day = tip.date.startOfDayLocal(calendar: calendar)
-            if totalsByDay[day] == nil {
-                totalsByDay[day] = 0
-            }
-            totalsByDay[day]? += tip.amountCents
+            tipsByDay[tip.date.startOfDayLocal(calendar: calendar), default: 0] += tip.amountCents
         }
 
-        return totalsByDay
+        return CalendarPeriodTotals.dailyTips(entryAmounts: totalsByDay, tipAmounts: tipsByDay)
     }
 
     nonisolated private static func monthWeekHourSummaries(
@@ -650,13 +757,6 @@ struct CalendarTabView: View {
         backgroundCloudSyncWindow = Self.initialBackgroundCloudSyncWindow(reference: month)
     }
 
-    private func expandBackgroundCloudSyncWindowAfterSwipe(delta: Int, targetMonth: Date) {
-        guard delta != 0 else { return }
-
-        // Keep adjacent months available without growing the sync range forever.
-        backgroundCloudSyncWindow = Self.initialBackgroundCloudSyncWindow(reference: targetMonth)
-    }
-
     private var displayedMonthBounds: (Date, Date) {
         guard let interval = Calendar.current.dateInterval(of: .month, for: displayedMonth) else {
             let now = Date().startOfDayLocal()
@@ -687,11 +787,11 @@ struct CalendarTabView: View {
         } label: {
             HStack(spacing: 7) {
                 Image(systemName: "clock.fill")
-                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .font(.system(.caption, design: .rounded).weight(.semibold))
                     .foregroundStyle(settings.themeAccent.color)
 
                 Text(PayScopeFormatters.hhmmString(seconds: summary.totalSeconds) + "h")
-                    .font(.system(.subheadline, design: .rounded).weight(.black))
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     .foregroundStyle(.primary)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -700,15 +800,17 @@ struct CalendarTabView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
+            .payScopeNativeGlass(
+                accent: settings.themeAccent.color,
+                in: shape,
+                tintOpacity: 0.075,
+                shadowOpacity: 0.1,
+                isInteractive: true
+            )
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .payScopePureGlassSurface(
-            accent: settings.themeAccent.color,
-            in: shape,
-            tintOpacity: 0.075,
-            shadowOpacity: 0.1,
-            isInteractive: true
-        )
+        .buttonStyle(PayScopePressButtonStyle())
         .popover(isPresented: $showMonthHoursPopover, arrowEdge: .bottom) {
             monthHoursSummaryPopover()
                 .presentationCompactAdaptation(.popover)
@@ -726,8 +828,16 @@ struct CalendarTabView: View {
 
             monthPayBottomBarSummary
         }
+        .overlay {
+            if !isDisplayingCurrentMonth {
+                todayBottomBarButton
+                    .transition(reduceMotion ? .opacity : .scale(scale: 0.8).combined(with: .opacity))
+            }
+        }
+        .animation(PayScopeMotion.quick(reduceMotion: reduceMotion), value: isDisplayingCurrentMonth)
         .padding(.horizontal, 10)
-        .padding(.bottom, 10)
+        // The 44 pt touch targets already add 8 pt around the visible capsules.
+        .padding(.bottom, 2)
         .frame(maxWidth: .infinity)
     }
 
@@ -745,7 +855,7 @@ struct CalendarTabView: View {
         } label: {
             HStack(spacing: 7) {
                 Text(PayScopeFormatters.currencyString(cents: totalValue))
-                    .font(.system(.subheadline, design: .rounded).weight(.black))
+                    .font(.system(.subheadline, design: .rounded).weight(.semibold))
                     .foregroundStyle(.primary)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -753,20 +863,22 @@ struct CalendarTabView: View {
                     .payScopeNumericTransition(value: totalValue)
 
                 Image(systemName: includesTips ? "arrow.up.right" : "eurosign.circle.fill")
-                    .font(.system(.caption, design: .rounded).weight(.bold))
+                    .font(.system(.caption, design: .rounded).weight(.semibold))
                     .foregroundStyle(settings.themeAccent.color)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
+            .payScopeNativeGlass(
+                accent: settings.themeAccent.color,
+                in: shape,
+                tintOpacity: 0.075,
+                shadowOpacity: 0.1,
+                isInteractive: true
+            )
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .payScopePureGlassSurface(
-            accent: settings.themeAccent.color,
-            in: shape,
-            tintOpacity: 0.075,
-            shadowOpacity: 0.1,
-            isInteractive: true
-        )
+        .buttonStyle(PayScopePressButtonStyle())
         .popover(isPresented: $showMonthMoneyPopover, arrowEdge: .bottom) {
             monthMoneySummaryPopover(summary: summary)
             .presentationCompactAdaptation(.popover)
@@ -822,7 +934,7 @@ private func monthHoursSummaryPopover() -> some View {
                 .foregroundStyle(.secondary)
 
             Text(PayScopeFormatters.hhmmString(seconds: totalSeconds) + " h")
-                .font(.system(size: 26, weight: .black, design: .rounded))
+                .payScopeFont(size: 26, weight: .bold, relativeTo: .title2)
                 .foregroundStyle(settings.themeAccent.color)
                 .monospacedDigit()
         }
@@ -835,13 +947,14 @@ private func monthHoursSummaryPopover() -> some View {
     }
     .padding(14)
     .frame(width: 210)
+    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     .payScopePopoverSurface(accent: settings.themeAccent.color)
 }
 
     private func monthHoursPopoverRow(title: String, value: String, isTotal: Bool = false) -> some View {
         HStack(spacing: 9) {
             Image(systemName: isTotal ? "sum" : "calendar")
-                .font(.system(.caption, design: .rounded).weight(.bold))
+                .font(.system(.caption, design: .rounded).weight(.semibold))
                 .foregroundStyle(settings.themeAccent.color)
                 .frame(width: 18)
 
@@ -917,11 +1030,11 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
 
         VStack(spacing: 5) {
             Text("Netto")
-                .font(.system(size: 12, weight: .bold, design: .rounded))
+                .payScopeFont(size: 12, weight: .bold, relativeTo: .caption)
                 .foregroundStyle(accent.opacity(0.82))
 
             Text(PayScopeFormatters.currencyString(cents: breakdown.netCents))
-                .font(.system(size: 30, weight: .black, design: .rounded))
+                .payScopeFont(size: 30, weight: .bold, relativeTo: .title)
                 .foregroundStyle(accent)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -961,6 +1074,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
     }
     .padding(16)
     .frame(width: 268)
+    .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     .payScopePopoverSurface(accent: accent)
 }
 
@@ -977,13 +1091,13 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                 .frame(width: isFinal ? 5 : 4, height: isFinal ? 24 : 18)
 
             Text(title)
-                .font(.system(size: isFinal ? 14 : 12, weight: isFinal ? .bold : .semibold, design: .rounded))
+                .payScopeFont(size: isFinal ? 14 : 12, weight: isFinal ? .bold : .semibold, relativeTo: .caption)
                 .foregroundStyle(isFinal ? .primary : .secondary)
 
             Spacer(minLength: 10)
 
             Text(value)
-                .font(.system(size: isFinal ? 18 : 15, weight: isFinal ? .black : .bold, design: .rounded))
+                .payScopeFont(size: isFinal ? 18 : 15, weight: isFinal ? .black : .bold, relativeTo: .subheadline)
                 .foregroundStyle(valueColor)
                 .monospacedDigit()
                 .lineLimit(1)
@@ -1038,7 +1152,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
 
     private var tipsToolbarButton: some View {
         Button {
-            withAnimation(calendarColorAnimation) {
+            withAnimation(PayScopeMotion.quick(reduceMotion: reduceMotion)) {
                 isTipCalendarDisplayActive.toggle()
             }
         } label: {
@@ -1067,7 +1181,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
 
     private var calendarViewModeButton: some View {
         Button {
-            withAnimation(calendarColorAnimation) {
+            withAnimation(PayScopeMotion.quick(reduceMotion: reduceMotion)) {
                 selectedPopoverDay = nil
                 calendarViewMode = calendarViewMode == .month ? .shiftList : .month
             }
@@ -1231,7 +1345,8 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
     @MainActor
     private func loadTipsForDisplayedMonth() async {
         let interval = displayedMonthTipInterval
-        let localTips = LocalTipEntryStore.shared.loadAll(in: interval)
+        let localTips = await LocalTipEntryStore.shared.loadAllInBackground(in: interval)
+        guard !Task.isCancelled else { return }
         let deletedTipsByID = Dictionary(
             LocalTipEntryStore.shared.loadDeletionTombstones().map { ($0.id, $0.lastModified) },
             uniquingKeysWith: max
@@ -1244,9 +1359,13 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         if !remoteTips.isEmpty {
             LocalTipEntryStore.shared.upsertMany(remoteTips)
         }
+        // Another month took over while this one was still loading.
+        guard !Task.isCancelled else { return }
 
         let mergedTips = mergeTipEntriesKeepingNewest(local: localTips, remote: remoteTips)
-        tipEntries = mergedTips
+        if tipEntries != mergedTips {
+            tipEntries = mergedTips
+        }
         applyEntriesIfChanged(entriesWithLegacyTipsApplied(to: entries, tips: mergedTips, persist: true))
     }
 
@@ -1404,10 +1523,26 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         }
     }
 
-    private var calendarGrid: some View {
-        let dates = monthDates()
-        let rowCount = max(1, Int(ceil(Double(dates.count) / 7.0)))
+    private var calendarPager: some View {
         let entriesByDate = service.makeEntriesByDateLookup(from: entries)
+
+        return MonthPager(month: displayedMonth, state: pagerState, onSwipe: commitDisplayedMonth) { month in
+            calendarGrid(for: month, entriesByDate: entriesByDate)
+                .transaction { transaction in
+                    if suppressCalendarCellAnimations {
+                        transaction.animation = nil
+                        transaction.disablesAnimations = true
+                    }
+                }
+                .padding(.horizontal, calendarContentHorizontalPadding)
+        }
+        // Pages span the full width so neighbours stay off screen at rest.
+        .padding(.horizontal, -calendarContentHorizontalPadding)
+    }
+
+    private func calendarGrid(for month: Date, entriesByDate: [Date: DayEntry]) -> some View {
+        let dates = monthDates(for: month)
+        let rowCount = max(1, Int(ceil(Double(dates.count) / 7.0)))
         let dayResultsByDate = derivedSnapshot.dayResultsByDate
         let holidayDateSet = derivedSnapshot.holidayDates
         let tipCentsByDate = derivedSnapshot.tipCentsByDate
@@ -1437,7 +1572,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                         isHoliday: isHoliday,
                         displayedTipCents: displayedTipCents,
                         popoverArrowEdge: popoverArrowEdge,
-                        isInDisplayedMonth: Calendar.current.isDate(date, equalTo: displayedMonth, toGranularity: .month)
+                        isInDisplayedMonth: Calendar.current.isDate(date, equalTo: month, toGranularity: .month)
                     )
                 }
             }
@@ -1449,24 +1584,14 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         ZStack {
             switch calendarViewMode {
             case .month:
-                calendarGrid
-                    .transaction { transaction in
-                        if suppressCalendarCellAnimations {
-                            transaction.animation = nil
-                            transaction.disablesAnimations = true
-                        }
-                    }
+                calendarPager
+                    .transition(.opacity)
             case .shiftList:
                 shiftBarListView
                     .transition(.opacity)
             }
         }
         .padding(.top, 2)
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 52)
-                .onEnded(handleMonthSwipe)
-        )
     }
 
     private var shiftBarListView: some View {
@@ -1509,6 +1634,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                                     tipCents: visibleTipCents,
                                     bounds: bounds,
                                     width: contentWidth,
+                                    popoverAnchorWidth: timelineViewportWidth,
                                     height: rowHeight,
                                     popoverArrowEdge: arrowEdge
                                 )
@@ -1531,16 +1657,17 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
 
         return VStack(spacing: 3) {
             Text("\(dayNumber)")
-                .font(.system(size: 21, weight: .black, design: .rounded))
+                .payScopeFont(size: 21, weight: .semibold, relativeTo: .title3)
                 .foregroundStyle(isToday ? settings.themeAccent.color : .primary)
                 .monospacedDigit()
 
             Text(weekday)
-                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .payScopeFont(size: 11, weight: .bold, relativeTo: .caption2)
                 .foregroundStyle(isWeekend ? Color.secondary.opacity(0.78) : Color.secondary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
         }
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .payScopeGlassControl(
             accent: isToday ? settings.themeAccent.color : Color.secondary,
@@ -1557,6 +1684,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         tipCents: Int,
         bounds: ClosedRange<Int>,
         width: CGFloat,
+        popoverAnchorWidth: CGFloat,
         height: CGFloat,
         popoverArrowEdge: Edge
     ) -> some View {
@@ -1568,7 +1696,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                 .fill(Color.primary.opacity(colorScheme == .light ? 0.035 : 0.065))
                 .overlay(
                     rowShape
-                        .stroke(Color.primary.opacity(colorScheme == .light ? 0.065 : 0.12), lineWidth: 0.7)
+                        .stroke(Color.primary.opacity(contrast == .increased ? 0.5 : (colorScheme == .light ? 0.065 : 0.12)), lineWidth: 0.7)
                 )
 
             shiftListTimelineGrid(bounds: bounds, width: width, height: height)
@@ -1587,9 +1715,84 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                     height: height,
                     popoverArrowEdge: popoverArrowEdge
                 )
+            } else {
+                shiftListUntimedRow(
+                    dayDate: dayDate,
+                    entry: entry,
+                    result: result,
+                    tipCents: tipCents,
+                    accent: accent,
+                    width: width,
+                    popoverAnchorWidth: popoverAnchorWidth,
+                    height: height,
+                    popoverArrowEdge: popoverArrowEdge
+                )
             }
         }
         .frame(width: width, height: height)
+    }
+
+    /// Days without a clock time: credited and manual entries, or nothing yet.
+    /// The whole row opens the same popover as the month view.
+    private func shiftListUntimedRow(
+        dayDate: Date,
+        entry: DayEntry?,
+        result: ComputationResult?,
+        tipCents: Int,
+        accent: Color,
+        width: CGFloat,
+        popoverAnchorWidth: CGFloat,
+        height: CGFloat,
+        popoverArrowEdge: Edge
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+        return Button {
+            selectedPopoverDay = dayDate
+        } label: {
+            HStack(spacing: 8) {
+                if let entry {
+                    Image(systemName: entry.type.icon)
+                        .foregroundStyle(accent)
+                    Text(entry.type.label)
+                    if let seconds = result?.valueSecondsOrZero, seconds > 0 {
+                        Text("\(PayScopeFormatters.hhmmString(seconds: seconds)) h")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .font(.system(.subheadline, design: .rounded).weight(.semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 14)
+            .frame(width: width, height: height)
+            .background(shape.fill(entry == nil ? .clear : accent.opacity(colorScheme == .light ? 0.16 : 0.22)))
+            .contentShape(shape)
+        }
+        .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.99))
+        .accessibilityLabel(
+            "\(PayScopeFormatters.day.string(from: dayDate)), \(entry?.type.label ?? "Kein Eintrag")"
+        )
+        .popover(
+            isPresented: dayPopoverBinding(for: dayDate),
+            // The row is wider than the screen; point at its visible start.
+            attachmentAnchor: .rect(.rect(CGRect(x: 0, y: 0, width: min(width, popoverAnchorWidth), height: height))),
+            arrowEdge: popoverArrowEdge
+        ) {
+            ShiftViewPopover(
+                date: dayDate,
+                entry: entry,
+                entries: entries,
+                tipCents: tipCents,
+                settings: settings,
+                onEditTip: presentTipEditor,
+                onDeleteTip: { deleteTipsFromCalendar(for: $0) },
+                onEdit: presentDayEditor,
+                onDelete: deleteDayFromPopover
+            )
+            .presentationCompactAdaptation(.popover)
+        }
     }
 
     private func shiftListTimelineGrid(
@@ -1647,7 +1850,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                 )
                 .shadow(color: accent.opacity(0.14), radius: 5, x: 0, y: 2)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.97))
         .offset(x: frame.x, y: (height - barHeight) / 2)
         .popover(
             isPresented: dayPopoverBinding(for: dayDate),
@@ -1691,7 +1894,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                     .frame(maxWidth: .infinity, alignment: .center)
             }
         }
-        .font(.system(size: 11, weight: .black, design: .rounded))
+        .font(.system(size: 11, weight: .bold, design: .rounded))
         .foregroundStyle(.white)
         .monospacedDigit()
         .lineLimit(1)
@@ -1791,31 +1994,26 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         }
     }
 
-    private func handleMonthSwipe(_ gesture: DragGesture.Value) {
-        guard calendarViewMode == .month else { return }
-        let horizontal = gesture.translation.width
-        let vertical = gesture.translation.height
-        let horizontalDistance = abs(horizontal)
-        let verticalDistance = abs(vertical)
-        guard horizontalDistance >= 96, horizontalDistance > verticalDistance * 1.5 else {
-            return
-        }
-
-        shiftDisplayedMonth(by: horizontal < 0 ? 1 : -1)
-    }
-
     private func shiftDisplayedMonth(by delta: Int) {
         guard delta != 0 else { return }
-        guard let targetMonth = Calendar.current.date(byAdding: .month, value: delta, to: displayedMonth.startOfMonthLocal()) else {
+        guard let targetMonth = Calendar.current.date(byAdding: .month, value: delta, to: (pagerState.visibleMonth ?? displayedMonth).startOfMonthLocal()) else {
             return
         }
+        guard !targetMonth.isSameLocalDay(as: displayedMonth.startOfMonthLocal()) else {
+            pagerState.returnToCurrentMonth()
+            return
+        }
+        commitDisplayedMonth(targetMonth)
+        monthSelectionFeedbackTrigger += 1
+    }
 
+    private func commitDisplayedMonth(_ targetMonth: Date) {
         selectedPopoverDay = nil
-        expandBackgroundCloudSyncWindowAfterSwipe(delta: delta, targetMonth: targetMonth)
+        // Keep adjacent months available without growing the sync range forever.
+        backgroundCloudSyncWindow = Self.initialBackgroundCloudSyncWindow(reference: targetMonth)
         let normalizedTargetMonth = targetMonth.startOfMonthLocal()
         beginDisplayedMonthChange(to: normalizedTargetMonth)
         displayedMonth = normalizedTargetMonth
-        monthSelectionFeedbackTrigger += 1
     }
 
     private func beginDisplayedMonthChange(to targetMonth: Date) {
@@ -1884,8 +2082,8 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
             : glassTintOpacity
         let dayCardFillOpacity = isInDisplayedMonth
             ? (colorScheme == .light
-                ? max(0.22, renderedGlassTintOpacity * 1.25)
-                : max(0.16, renderedGlassTintOpacity * 0.9))
+                ? max(0.14, renderedGlassTintOpacity)
+                : max(0.08, renderedGlassTintOpacity * 0.75))
             : (colorScheme == .light ? 0.11 : 0.075)
         let metricModel = calendarCellMetricModel(for: visibleEntry, result: isInDisplayedMonth ? result : nil, tipCents: visibleTipCents)
         let dayNumber = Calendar.current.component(.day, from: dayDate)
@@ -1897,7 +2095,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         } label: {
             VStack(spacing: 0) {
                 Text("\(dayNumber)")
-                    .font(.system(size: isInDisplayedMonth ? 26 : 24, weight: .semibold, design: .rounded))
+                    .payScopeFont(size: isInDisplayedMonth ? 26 : 24, weight: .semibold, relativeTo: .title2)
                     .foregroundStyle(
                         isInDisplayedMonth
                             ? dayNumberForegroundColor(
@@ -1998,13 +2196,13 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                     dayCardShape
                         .stroke(
                             isInDisplayedMonth
-                                ? Color.primary.opacity(colorScheme == .light ? 0.07 : 0.12)
+                                ? Color.primary.opacity(contrast == .increased ? 0.5 : (colorScheme == .light ? 0.05 : 0.075))
                                 : Color.secondary.opacity(colorScheme == .light ? 0.11 : 0.08),
                             lineWidth: 0.75
                         )
 
                     dayCardShape
-                        .stroke(.white.opacity(colorScheme == .light ? 0.38 : 0.12), lineWidth: 0.55)
+                        .stroke(.white.opacity(colorScheme == .light ? 0.25 : 0.08), lineWidth: 0.55)
 
                     if isToday {
                         dayCardShape
@@ -2022,17 +2220,21 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                     ? .clear
                     : (hasTipHighlight
                         ? settings.themeAccent.color.opacity(0.1)
-                        : (isToday ? todayHighlightColor.opacity(0.07) : .black.opacity(colorScheme == .light ? 0.035 : 0.12))),
-                radius: !isInDisplayedMonth ? 0 : ((hasTipHighlight || isToday) ? 5 : 3),
+                        : (isToday ? todayHighlightColor.opacity(0.07) : .clear)),
+                // Each visible shadow costs an offscreen pass per cell while swiping.
+                radius: isInDisplayedMonth && (hasTipHighlight || isToday) ? 5 : 0,
                 x: 0,
-                y: !isInDisplayedMonth ? 0 : ((hasTipHighlight || isToday) ? 3 : 2)
+                y: isInDisplayedMonth && (hasTipHighlight || isToday) ? 3 : 0
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.95))
         .contentShape(dayCardShape)
+        .allowsHitTesting(isInDisplayedMonth)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .accessibilityHidden(!isInDisplayedMonth)
         .popover(
-            isPresented: dayPopoverBinding(for: dayDate),
+            // The same day also appears dimmed on the neighbouring page.
+            isPresented: isInDisplayedMonth ? dayPopoverBinding(for: dayDate) : .constant(false),
             attachmentAnchor: .rect(.bounds),
             arrowEdge: popoverArrowEdge
         ) {
@@ -2388,15 +2590,6 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         return dayType.map { settings.categoryColor(for: $0) }
     }
 
-    private var monthYearParts: (month: String, year: String) {
-        let value = germanMonthYear(displayedMonth)
-        let parts = value.split(separator: " ")
-        return (
-            month: parts.first.map(String.init) ?? "",
-            year: parts.dropFirst().joined(separator: " ")
-        )
-    }
-
     private func germanMonthYear(_ date: Date) -> String {
         Self.monthYearFormatter.string(from: date)
     }
@@ -2684,11 +2877,11 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         return Self.compactCurrencyFormatter.string(from: value) ?? "0"
     }
 
-    private func monthDates() -> [Date] {
+    private func monthDates(for month: Date) -> [Date] {
         var calendar = Calendar.current
         calendar.firstWeekday = 2
 
-        let firstOfMonth = displayedMonth.startOfMonthLocal(calendar: calendar)
+        let firstOfMonth = month.startOfMonthLocal(calendar: calendar)
         let weekday = calendar.component(.weekday, from: firstOfMonth)
         let leadingDayCount = (weekday - calendar.firstWeekday + 7) % 7
         guard let gridStart = calendar.date(byAdding: .day, value: -leadingDayCount, to: firstOfMonth) else {
@@ -2710,6 +2903,13 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         }
         entries.removeAll { $0.date.isSameLocalDay(as: date) }
         localStore.delete(on: date)
+        CreditedSnapshotRefresher.refreshFollowingEntries(
+            changedFrom: date,
+            settings: settings,
+            store: localStore,
+            cloudKitService: cloudKitService,
+            service: service
+        )
 
         Task { @MainActor in
             await AppleCalendarSyncService.shared.deleteEvent(for: date)
@@ -2766,10 +2966,24 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
         }
 
         ensureBackgroundCloudSyncWindowCovers(month: displayedMonth)
-        let interval = backgroundCloudSyncInterval
+        // Credited days (13-week rule) need the reference weeks before the
+        // visible window, otherwise missing weeks count as 0.
+        let syncInterval = backgroundCloudSyncInterval
+        let interval = DateInterval(
+            start: syncInterval.start.addingDays(-CreditedSnapshotRefresher.historyDays(for: settings)),
+            end: syncInterval.end
+        )
 
-        let localTips = LocalTipEntryStore.shared.loadAll(in: interval)
-        let localRawEntries = localStore.loadAll(in: interval)
+        let localTips: [TipEntry]
+        let localRawEntries: [DayEntry]
+        if mode == .localOnly {
+            localTips = LocalTipEntryStore.shared.loadAll(in: interval)
+            localRawEntries = localStore.loadAll(in: interval)
+        } else {
+            // Runs right after a swipe, so keep file access off the main thread.
+            localTips = await LocalTipEntryStore.shared.loadAllInBackground(in: interval)
+            localRawEntries = await localStore.loadAllInBackground(in: interval)
+        }
         let localEntries = entriesWithLegacyTipsApplied(
             to: localRawEntries,
             tips: localTips,
@@ -2825,7 +3039,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
                 guard let deletedAt = tombstonesByDay[dayKey(cloudEntry.date)] else { return true }
                 return deletedAt < cloudEntry.updatedAt
             }
-            localStore.upsertMany(cloudEntriesWithoutLocallyDeleted, notify: false)
+            localStore.upsertManyInBackground(cloudEntriesWithoutLocallyDeleted)
 
             // UI should reflect newest known state immediately, even if CloudKit query is briefly stale.
             let mergedForUI = entriesWithLegacyTipsApplied(
@@ -3273,32 +3487,374 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
 
         return 0
     }
+}
 
-    private var splashView: some View {
-        ZStack {
-            Color.clear
-                .payScopeBackground(accent: settings.themeAccent.color, intensity: 1.08)
+// MARK: - Month and agenda layouts
 
-            VStack(spacing: 16) {
-                // Replace with your app icon asset name if available
-                Image(systemName: "app.fill")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 96, height: 96)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.25), radius: 8, x: 0, y: 6)
+private extension CalendarTabView {
+    var layout: CalendarLayout {
+        PayScopeEdition.isClassic ? .classic : storedLayout
+    }
 
-                Text("PayScope wird vorbereitet…")
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.9))
+    var weekBasedContent: some View {
+        let palette = CalendarPalette(settings: settings, environment: environmentValues)
+        let entriesByDate = service.makeEntriesByDateLookup(from: entries)
 
-                ProgressView()
-                    .progressViewStyle(.circular)
-                    .tint(.white)
+        return VStack(spacing: 10) {
+            weekBasedHeader
+                .padding(.horizontal, calendarContentHorizontalPadding)
+
+            if layout == .agenda {
+                CalendarAgendaView(
+                    month: displayedMonth.startOfMonthLocal(),
+                    weeks: weeks(of: displayedMonth, entriesByDate: entriesByDate),
+                    palette: palette,
+                    breakMode: settings.effectiveCalendarHoursBreakMode,
+                    showsTipsOnly: isTipCalendarDisplayActive,
+                    now: now,
+                    bottomInset: 0,
+                    onSelectDay: { selectedPopoverDay = $0 },
+                    popoverBinding: dayPopoverBinding,
+                    dayPopover: { dayPopover(for: $0, entriesByDate: entriesByDate) }
+                )
+                .transition(.opacity)
+            } else {
+                weeksPager(palette: palette, entriesByDate: entriesByDate)
+                    .padding(.bottom, 10)
+                    .transition(.opacity)
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("PayScope wird vorbereitet")
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .padding(.top, 2)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            summaryCard(entriesByDate: entriesByDate)
+                .padding(.horizontal, calendarContentHorizontalPadding)
+                .padding(.bottom, 8)
+        }
+    }
+
+    @ToolbarContentBuilder
+    var weekBasedToolbarItems: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            CalendarContentMenu(
+                mode: settings.calendarCellDisplayMode ?? .dot,
+                breakMode: settings.effectiveCalendarHoursBreakMode,
+                hoursOnly: layout == .agenda
+            ) { mode, breakMode in
+                withAnimation(PayScopeMotion.quick(reduceMotion: reduceMotion)) {
+                    isTipCalendarDisplayActive = false
+                    if let breakMode {
+                        updateCalendarHoursDisplayMode(breakMode)
+                    } else {
+                        updateCalendarDisplayMode(mode)
+                    }
+                }
+            }
+        }
+
+        if selectedWeekStart != nil {
+            ToolbarSpacer(.fixed, placement: .topBarLeading)
+
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    selectWeek(nil)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "chevron.left")
+                        Text("Monat")
+                    }
+                    .fontWeight(.semibold)
+                }
+                .accessibilityLabel("Zurück zum Monat")
+            }
+        }
+
+        if settings.effectiveShowTipsButton {
+            ToolbarItem(placement: .topBarTrailing) {
+                tipsToolbarButton
+            }
+        }
+    }
+
+    // MARK: Header
+
+    var weekBasedHeader: some View {
+        let week = selectedWeek
+
+        return HStack(spacing: 10) {
+            Button {
+                showMonthYearPicker = true
+            } label: {
+                ZStack(alignment: .leading) {
+                    if let week {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(week.title)
+                                .payScopeFont(size: 27, weight: .heavy, relativeTo: .title)
+                                .payScopeNumericTransition(value: week.number)
+                            Text(week.rangeText())
+                                .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
+                                .foregroundStyle(.secondary)
+                                .payScopeNumericTransition(value: week.start)
+                        }
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .transition(.opacity)
+                    } else {
+                        CalendarMonthTitle(month: displayedMonth, pagerState: pagerState, formatter: Self.monthYearFormatter)
+                            .transition(.opacity)
+                    }
+                }
+            }
+            .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.98, pressedOpacity: 0.6))
+            .accessibilityLabel(week.map { "Kalenderwoche \($0.number), \($0.rangeText())" } ?? "Monat und Jahr auswählen")
+            .accessibilityValue(germanMonthYear(displayedMonth))
+
+            Spacer(minLength: 4)
+
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    if !isDisplayingCurrentMonth {
+                        Button("Heute") {
+                            closeWeekImmediately()
+                            jumpToCurrentMonth()
+                        }
+                        .payScopeFont(size: 15, weight: .bold, relativeTo: .subheadline)
+                        .foregroundStyle(.primary)
+                        .buttonStyle(.plain)
+                        .padding(.horizontal, 13)
+                        .frame(height: 44)
+                        .contentShape(Capsule())
+                        .glassEffect(.regular.interactive(), in: Capsule())
+                        .accessibilityLabel("Zum aktuellen Monat springen")
+                        .transition(reduceMotion ? .opacity : .scale(scale: 0.8, anchor: .trailing).combined(with: .opacity))
+                    }
+
+                    HStack(spacing: 0) {
+                        calendarMonthNavButton(
+                            systemName: "chevron.left",
+                            accessibilityLabel: week == nil ? "Vorheriger Monat" : "Vorherige Woche"
+                        ) {
+                            step(by: -1)
+                        }
+                        Divider()
+                            .frame(height: 18)
+                        calendarMonthNavButton(
+                            systemName: "chevron.right",
+                            accessibilityLabel: week == nil ? "Nächster Monat" : "Nächste Woche"
+                        ) {
+                            step(by: 1)
+                        }
+                    }
+                    .glassEffect(.regular.interactive(), in: Capsule())
+                }
+            }
+            .fixedSize()
+        }
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .padding(.leading, 4)
+        .animation(PayScopeMotion.standard(reduceMotion: reduceMotion), value: isDisplayingCurrentMonth)
+    }
+
+    // MARK: Weeks
+
+    var selectedWeek: CalendarWeekModel? {
+        guard let selectedWeekStart else { return nil }
+        return weekFrame(of: displayedMonth).first { $0.start == selectedWeekStart }
+    }
+
+    /// Week boundaries only, without looking up any entries.
+    func weekFrame(of month: Date) -> [CalendarWeekModel] {
+        CalendarWeekModel.weeks(of: month) { CalendarDayModel(date: $0) }
+    }
+
+    func weeksPager(palette: CalendarPalette, entriesByDate: [Date: DayEntry]) -> some View {
+        MonthPager(
+            month: displayedMonth,
+            state: pagerState,
+            isScrollEnabled: selectedWeekStart == nil,
+            onSwipe: commitDisplayedMonth
+        ) { month in
+            CalendarWeeksView(
+                weeks: weeks(of: month, entriesByDate: entriesByDate),
+                selectedWeek: month.isSameLocalDay(as: displayedMonth.startOfMonthLocal()) ? selectedWeekStart : nil,
+                palette: palette,
+                displayMode: settings.calendarCellDisplayMode ?? .dot,
+                breakMode: settings.effectiveCalendarHoursBreakMode,
+                showsTipsOnly: isTipCalendarDisplayActive,
+                now: now,
+                onSelectWeek: selectWeek,
+                onStepWeek: step,
+                onSelectDay: { selectedPopoverDay = $0 },
+                popoverBinding: dayPopoverBinding,
+                dayPopover: { dayPopover(for: $0, entriesByDate: entriesByDate) }
+            )
+            .padding(.horizontal, calendarContentHorizontalPadding)
+        }
+    }
+
+    var weekMorph: Animation {
+        reduceMotion ? PayScopeMotion.fade : .spring(response: 0.48, dampingFraction: 0.84)
+    }
+
+    func selectWeek(_ start: Date?) {
+        selectedPopoverDay = nil
+        monthSelectionFeedbackTrigger += 1
+        withAnimation(weekMorph) {
+            selectedWeekStart = start
+        }
+    }
+
+    func step(by delta: Int) {
+        guard let selectedWeekStart else {
+            shiftDisplayedMonth(by: delta)
+            return
+        }
+        let weeks = weekFrame(of: displayedMonth)
+        guard let index = weeks.firstIndex(where: { $0.start == selectedWeekStart }) else { return }
+        if weeks.indices.contains(index + delta) {
+            selectWeek(weeks[index + delta].start)
+            return
+        }
+        guard let month = Calendar.current.date(byAdding: .month, value: delta, to: displayedMonth.startOfMonthLocal()) else { return }
+        let neighbours = weekFrame(of: month)
+        selectWeek((delta > 0 ? neighbours.first : neighbours.last)?.start)
+        commitDisplayedMonth(month)
+    }
+
+    func closeWeekImmediately() {
+        guard selectedWeekStart != nil else { return }
+        withAnimation(weekMorph) { selectedWeekStart = nil }
+    }
+
+    /// A month chosen elsewhere (picker, new shift) starts with its overview.
+    func closeWeekIfOutside(_ month: Date) {
+        guard let selectedWeekStart,
+              !weekFrame(of: month).contains(where: { $0.start == selectedWeekStart }) else { return }
+        self.selectedWeekStart = nil
+    }
+
+    // MARK: Data
+
+    func weeks(of month: Date, entriesByDate: [Date: DayEntry]) -> [CalendarWeekModel] {
+        let results = derivedSnapshot.dayResultsByDate
+        let holidays = derivedSnapshot.holidayDates
+        let tips = settings.effectiveShowTipsButton ? derivedSnapshot.tipCentsByDate : [:]
+        let share = payoutShare
+
+        return CalendarWeekModel.weeks(of: month) { date in
+            var day = CalendarDayModel(date: date)
+            day.tipCents = tips[date] ?? 0
+            day.isHoliday = holidays.contains(date)
+            guard let entry = entriesByDate[date], isVisibleInCalendarCell(entry) else { return day }
+
+            let result = results[date]
+            day.type = entry.type
+            day.isHoliday = day.isHoliday || entry.type == .holiday
+            day.start = entry.shiftStart
+            day.end = entry.shiftEnd
+            day.paidSeconds = secondsFromResult(result)
+            day.presenceSeconds = service.calendarHoursSeconds(
+                for: entry,
+                computedSeconds: day.paidSeconds,
+                breakMode: .withBreak
+            )
+            day.payCents = Int((Double(result?.valueCentsOrZero ?? 0) * share).rounded())
+            switch result {
+            case .warning: day.issue = .warning
+            case let .error(message, dates):
+                day.issue = shouldHideCalendarErrorIcon(for: entry, result: .error(message: message, missingDates: dates)) ? nil : .error
+            default: break
+            }
+            return day
+        }
+    }
+
+    /// Net mode applies the month's deduction rate to weeks and days. Bonuses
+    /// belong to the month and therefore only appear in the monthly total.
+    var payoutShare: Double {
+        guard settings.effectiveCalendarSummaryDisplayMode == .net else { return 1 }
+        let breakdown = monthMoneyBreakdown(for: displayedMonthSummary)
+        let gross = breakdown.grossCents + breakdown.bonusCents
+        return gross > 0 ? Double(breakdown.netCents) / Double(gross) : 1
+    }
+
+    func dayPopover(for day: CalendarDayModel, entriesByDate: [Date: DayEntry]) -> some View {
+        ShiftViewPopover(
+            date: day.date,
+            entry: entriesByDate[day.date].flatMap { isVisibleInCalendarCell($0) ? $0 : nil },
+            entries: entries,
+            tipCents: day.tipCents,
+            settings: settings,
+            onEditTip: presentTipEditor,
+            onDeleteTip: { deleteTipsFromCalendar(for: $0) },
+            onEdit: presentDayEditor,
+            onDelete: deleteDayFromPopover
+        )
+    }
+
+    // MARK: Summary
+
+    func summaryCard(entriesByDate: [Date: DayEntry]) -> some View {
+        let weeks = weeks(of: displayedMonth, entriesByDate: entriesByDate)
+        let openWeek = weeks.first { $0.start == selectedWeekStart }
+        var totals = openWeek?.totals ?? CalendarPeriodTotals(days: weeks.flatMap(\.days))
+        if openWeek == nil {
+            totals.seconds = displayedMonthSummary.totalSeconds
+            totals.payCents = monthMoneyPillWageValue(for: monthMoneyBreakdown(for: displayedMonthSummary))
+        }
+
+        return CalendarSummaryCard(
+            totals: totals,
+            earningsTitle: earningsTitle,
+            showsTips: settings.effectiveShowTipsButton,
+            accent: settings.themeAccent.color,
+            hasDetails: openWeek == nil,
+            showsHours: $showMonthHoursPopover,
+            showsMoney: $showMonthMoneyPopover,
+            hoursPopover: { monthHoursSummaryPopover() },
+            moneyPopover: { monthMoneySummaryPopover(summary: displayedMonthSummary) }
+        )
+    }
+
+    var earningsTitle: String {
+        switch settings.effectiveCalendarSummaryDisplayMode {
+        case .net: "Verdienst netto"
+        case .gross: "Verdienst brutto"
+        case .shiftPay: "Schichtlohn"
+        }
+    }
+}
+
+/// Follows the finger on its own, so a swipe redraws only this title.
+private struct CalendarMonthTitle: View {
+    let month: Date
+    let pagerState: MonthPagerState
+    let formatter: DateFormatter
+
+    var body: some View {
+        let parts = formatter
+            .string(from: pagerState.visibleMonth ?? month)
+            .split(separator: " ", maxSplits: 1)
+
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(parts.first.map(String.init) ?? "")
+                .foregroundStyle(.primary)
+
+            Text(parts.dropFirst().first.map(String.init) ?? "")
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+
+            Image(systemName: "chevron.down")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.tertiary)
+        }
+        .payScopeFont(size: 28, weight: .bold, relativeTo: .title)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .contentShape(Rectangle())
+        .sensoryFeedback(trigger: pagerState.visibleMonth) { _, newMonth in
+            newMonth == nil ? nil : .selection
+        }
     }
 }
 
@@ -3570,33 +4126,6 @@ private enum CalendarSheet: Identifiable {
         case let .tips(month):
             return "tips-\(month.timeIntervalSinceReferenceDate)"
         }
-    }
-}
-
-private struct MonthYearToolbarButton: View {
-    let month: String
-    let year: String
-    let accent: Color
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 1) {
-                Text(month)
-                    .font(.headline.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.82)
-
-                Text(year)
-                    .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .foregroundStyle(accent.opacity(0.7))
-            }
-            .padding(.horizontal, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -4004,6 +4533,7 @@ private struct ShiftViewPopover: View {
             }
         }
         .frame(width: popoverContentWidth)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 
     private func header(includeActions: Bool) -> some View {
@@ -4016,28 +4546,16 @@ private struct ShiftViewPopover: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(accent.opacity(colorScheme == .light ? 0.2 : 0.16))
                 )
-                .glassEffect(
-                    .regular
-                        .tint(accent.opacity(colorScheme == .light ? 0.16 : 0.12))
-                        .interactive(false),
-                    in: .rect(cornerRadius: 12)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(.white.opacity(0.18), lineWidth: 0.65)
-                        .blendMode(.softLight)
-                        .allowsHitTesting(false)
-                )
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(bodyTitle)
-                    .font(.system(size: 15, weight: .bold, design: .rounded))
+                    .payScopeFont(size: 15, weight: .bold, relativeTo: .subheadline)
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
 
                 Text(dateText)
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .payScopeFont(size: 11, weight: .semibold, relativeTo: .caption2)
                     .foregroundStyle(entry == nil ? Color.secondary : accent)
                     .lineLimit(1)
             }
@@ -4087,7 +4605,8 @@ private struct ShiftViewPopover: View {
             }
         }
         .padding(.horizontal, 15)
-        .frame(width: popoverContentWidth, height: 58)
+        .frame(width: popoverContentWidth)
+        .frame(minHeight: 58)
         .overlay(alignment: .bottom) {
             if entry != nil || hasTip {
                 Rectangle()
@@ -4122,15 +4641,15 @@ private struct ShiftViewPopover: View {
             }
         } label: {
             Image(systemName: "square.and.arrow.up")
-                .font(.system(size: 15, weight: .black))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(accent)
                 .frame(width: 40, height: 40)
-                .glassEffect(.regular.tint(.white.opacity(0.34)).interactive(), in: .rect(cornerRadius: 13))
-                .overlay(
-                    buttonShape
-                        .stroke(.white.opacity(0.18), lineWidth: 0.65)
-                        .blendMode(.softLight)
-                        .allowsHitTesting(false)
+                .payScopeNativeGlass(
+                    accent: accent,
+                    in: buttonShape,
+                    tintOpacity: 0.055,
+                    shadowOpacity: 0.035,
+                    isInteractive: true
                 )
                 .contentShape(buttonShape)
         }
@@ -4147,15 +4666,15 @@ private struct ShiftViewPopover: View {
 
         return Button(action: action) {
             Image(systemName: systemImage)
-                .font(.system(size: 15, weight: .black))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 40, height: 40)
-                .glassEffect(.regular.tint(.white.opacity(0.34)).interactive(), in: .rect(cornerRadius: 13))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .stroke(.white.opacity(0.18), lineWidth: 0.65)
-                        .blendMode(.softLight)
-                        .allowsHitTesting(false)
+                .payScopeNativeGlass(
+                    accent: tint,
+                    in: shape,
+                    tintOpacity: 0.055,
+                    shadowOpacity: 0.035,
+                    isInteractive: true
                 )
                 .contentShape(shape)
         }
@@ -4346,7 +4865,7 @@ private struct ShiftViewPopover: View {
         VStack(spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(value)
-                    .font(.system(size: 11, weight: .bold, design: .rounded))
+                    .payScopeFont(size: 12, weight: .bold, relativeTo: .caption)
                     .foregroundStyle(value == "-" ? .secondary : accent)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -4355,14 +4874,14 @@ private struct ShiftViewPopover: View {
 
                 if value != "-" {
                     Text("h")
-                        .font(.system(size: 7, weight: .semibold, design: .rounded))
+                        .payScopeFont(size: 10, weight: .semibold, relativeTo: .caption2)
                         .foregroundStyle(.secondary)
                 }
             }
             .frame(maxWidth: .infinity)
 
             Image(systemName: "arrow.right")
-                .font(.system(size: 12, weight: .black))
+                .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(accent)
                 .frame(height: 14)
         }
@@ -4385,14 +4904,16 @@ private struct ShiftViewPopover: View {
                     .foregroundStyle(.secondary)
 
                 Text(label)
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .payScopeFont(size: 11, weight: .semibold, relativeTo: .caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, alignment: columnAlignment.frame)
 
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .payScopeFont(size: 22, weight: .bold, relativeTo: .title3)
                     .foregroundStyle(.primary)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -4401,7 +4922,7 @@ private struct ShiftViewPopover: View {
 
                 if let suffix {
                     Text(suffix)
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .payScopeFont(size: 11, weight: .bold, relativeTo: .caption2)
                         .foregroundStyle(accent)
                 }
             }
@@ -4423,8 +4944,10 @@ private struct ShiftViewPopover: View {
                         .foregroundStyle(.secondary)
 
                     Text("Trinkgeld")
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .payScopeFont(size: 11, weight: .semibold, relativeTo: .caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
 
@@ -4432,7 +4955,7 @@ private struct ShiftViewPopover: View {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 12, weight: .bold))
                     Text("Hinzufügen")
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .payScopeFont(size: 12, weight: .bold, relativeTo: .caption)
                         .lineLimit(1)
                         .minimumScaleFactor(0.62)
                 }
@@ -4521,14 +5044,16 @@ private struct ShiftViewPopover: View {
                     .foregroundStyle(.secondary)
 
                 Text(label)
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .payScopeFont(size: 11, weight: .semibold, relativeTo: .caption2)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, alignment: columnAlignment.frame)
 
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(value)
-                    .font(.system(size: 13, weight: .bold, design: .rounded))
+                    .payScopeFont(size: 13, weight: .bold, relativeTo: .footnote)
                     .foregroundStyle(valueTint)
                     .monospacedDigit()
                     .lineLimit(1)
@@ -4537,7 +5062,7 @@ private struct ShiftViewPopover: View {
 
                 if let suffix {
                     Text(suffix)
-                        .font(.system(size: 8, weight: .semibold, design: .rounded))
+                        .payScopeFont(size: 10, weight: .semibold, relativeTo: .caption2)
                         .foregroundStyle(.secondary)
                 }
             }
@@ -4869,7 +5394,7 @@ private struct TipEntrySheet: View {
 
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Text(PayScopeFormatters.currencyString(cents: totalCents))
-                    .font(.system(size: 34, weight: .bold, design: .rounded))
+                    .payScopeFont(size: 34, weight: .bold, relativeTo: .largeTitle)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
 
@@ -5139,6 +5664,7 @@ private struct TipEntryEditorState: Identifiable {
 }
 
 private struct TipEntryEditorSheet: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isAmountFocused: Bool
 
@@ -5252,7 +5778,7 @@ private struct TipEntryEditorSheet: View {
                     .keyboardType(.decimalPad)
                     .focused($isAmountFocused)
                     .multilineTextAlignment(.center)
-                    .font(.system(size: 46, weight: .bold, design: .rounded))
+                    .payScopeFont(size: 46, weight: .bold, relativeTo: .largeTitle)
                     .monospacedDigit()
                     .lineLimit(1)
                     .minimumScaleFactor(0.58)
@@ -5281,7 +5807,7 @@ private struct TipEntryEditorSheet: View {
     private var datePickerPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
-                withAnimation(.snappy(duration: 0.22)) {
+                withAnimation(PayScopeMotion.quick(reduceMotion: reduceMotion)) {
                     isDatePickerExpanded.toggle()
                 }
             } label: {
@@ -5319,7 +5845,7 @@ private struct TipEntryEditorSheet: View {
                     .datePickerStyle(.graphical)
                     .labelsHidden()
                     .tint(accent)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(PayScopeMotion.reveal(reduceMotion: reduceMotion))
             }
         }
         .padding(14)

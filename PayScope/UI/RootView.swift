@@ -48,7 +48,7 @@ struct RootView: View {
                     }
                 }
             } else {
-                ProgressView("PayScope wird vorbereitet...")
+                PayScopeLaunchView()
                     .task {
                         guard !didBootstrapSettings else { return }
                         didBootstrapSettings = true
@@ -76,6 +76,11 @@ struct RootView: View {
 
                         settingsList = [local]
                         await refreshSettingsFromCloud(pushLocalIfMissing: true)
+                        if let current = settingsList.first {
+                            Task {
+                                await CreditedSnapshotRefresher.repairAllSnapshotsIfNeeded(settings: current)
+                            }
+                        }
                         showsOnboarding = !local.hasCompletedOnboarding && !UserDefaults.standard.bool(forKey: "payscope.onboarding.completed.sticky")
                 }
             }
@@ -418,7 +423,7 @@ struct RootView: View {
         defer { scheduleWatchSnapshotSync() }
         guard let local = settingsList.first else { return }
         cloudKitService.applyPendingCategoryColors(to: local)
-        cloudKitService.applyPendingTipsPreferences(to: local)
+        cloudKitService.applyPendingPreferences(to: local)
         guard cloudKitService.pendingSettingsWrites == 0 else { return }
         let writeGeneration = cloudKitService.settingsWriteGeneration
 
@@ -429,10 +434,10 @@ struct RootView: View {
                       cloudKitService.settingsWriteGeneration == writeGeneration else { return }
                 local.applyValues(from: remote)
                 cloudKitService.applyPendingCategoryColors(to: local)
-                cloudKitService.applyPendingTipsPreferences(to: local)
+                cloudKitService.applyPendingPreferences(to: local)
                 try? modelContext.save()
                 settingsList = [local]
-                if cloudKitService.hasPendingCategoryColors || cloudKitService.hasPendingTipsPreferences {
+                if cloudKitService.hasPendingCategoryColors || cloudKitService.hasPendingPreferences {
                     try await cloudKitService.saveSettings(local)
                 }
                 cloudKitService.publishAppearanceSettings(local)
@@ -486,13 +491,16 @@ private struct MainTabNavigationView: View {
     @State private var selection: MainAppTab = .calendar
     @State private var previousContentSelection: MainAppTab = .calendar
     @State private var displayedMonth = Date().startOfMonthLocal()
+    // Hidden tabs keep their own month, so calendar swipes do not recalculate them.
+    @State private var statsMonth = Date().startOfMonthLocal()
+    @State private var hoursAccountMonth = Date().startOfMonthLocal()
     @State private var tabSelectionFeedbackTrigger = 0
     @State private var isShiftEditorPresented = false
     @AppStorage(FeatureSplashNotes.storageKey) private var hasSeenFeatureSplash = false
 
 
     var body: some View {
-        TabView(selection: $selection) {
+        TabView(selection: tabSelection) {
             Tab("Kalender", systemImage: "calendar", value: MainAppTab.calendar) {
                 CalendarTabView(displayedMonth: $displayedMonth, settings: settings, isOffline: isOffline)
             }
@@ -500,7 +508,7 @@ private struct MainTabNavigationView: View {
             Tab("Statistik", systemImage: "chart.bar.xaxis", value: MainAppTab.stats) {
                 StatsTabView(
                     settings: settings,
-                    referenceMonth: $displayedMonth,
+                    referenceMonth: $statsMonth,
                     includesTimeAccount: false,
                     isActive: selection == .stats
                 )
@@ -508,7 +516,7 @@ private struct MainTabNavigationView: View {
 
             if !settings.effectiveAushilfeModeEnabled {
                 Tab("Stundenkonto", systemImage: "plusminus.circle", value: MainAppTab.hoursAccount) {
-                    HoursAccountTabView(settings: settings, referenceMonth: $displayedMonth)
+                    HoursAccountTabView(settings: settings, referenceMonth: $hoursAccountMonth)
                 }
             }
 
@@ -543,6 +551,18 @@ private struct MainTabNavigationView: View {
                     previousContentSelection = newSelection
                 }
             }
+            .onChange(of: statsMonth) { _, month in
+                guard selection == .stats else { return }
+                displayedMonth = month.startOfMonthLocal()
+            }
+            .onChange(of: hoursAccountMonth) { _, month in
+                guard selection == .hoursAccount else { return }
+                displayedMonth = month.startOfMonthLocal()
+            }
+            .onChange(of: displayedMonth) { _, _ in
+                // A shift added from another tab can move the shared month.
+                updateMonth(for: selection)
+            }
             .onChange(of: settings.effectiveAushilfeModeEnabled) { _, isEnabled in
                 guard isEnabled, selection == .hoursAccount else { return }
                 selection = .calendar
@@ -566,6 +586,28 @@ private struct MainTabNavigationView: View {
                     }
                 )
             }
+    }
+
+    /// Hands the shared month over together with the tab change, before the tab renders.
+    private var tabSelection: Binding<MainAppTab> {
+        Binding(
+            get: { selection },
+            set: { newSelection in
+                updateMonth(for: newSelection)
+                selection = newSelection
+            }
+        )
+    }
+
+    private func updateMonth(for tab: MainAppTab) {
+        switch tab {
+        case .stats where statsMonth != displayedMonth:
+            statsMonth = displayedMonth
+        case .hoursAccount where hoursAccountMonth != displayedMonth:
+            hoursAccountMonth = displayedMonth
+        default:
+            break
+        }
     }
 
     private var featureSplashSheetBinding: Binding<Bool> {
@@ -676,10 +718,8 @@ struct HoursAccountTabView: View {
 
     private var accountContent: some View {
         VStack(spacing: 18) {
-            monthBalanceCard
-            overallBalanceCard
-            detailCards
-            accountFlowCard
+            balanceCard
+            monthCard
         }
     }
 
@@ -694,28 +734,33 @@ struct HoursAccountTabView: View {
         )
     }
 
+    /// Days after this do not count yet, neither as worked nor as target.
+    private var balanceEnd: Date {
+        PeriodMath.balanceEnd(for: monthRange)
+    }
+
+    private var isRunningMonth: Bool {
+        Calendar.current.isDate(referenceMonth, equalTo: Date(), toGranularity: .month)
+    }
+
     private var monthEntries: [DayEntry] {
-        entries
-            .filter { $0.date >= monthRange.start && $0.date < monthRange.end }
-            .sorted { $0.date < $1.date }
+        entries.filter { $0.date >= monthRange.start && $0.date < balanceEnd }
     }
 
     private var entriesBeforeMonth: [DayEntry] {
-        entries
-            .filter { $0.date < monthRange.start }
-            .sorted { $0.date < $1.date }
-    }
-
-    private var entriesThroughReferenceMonth: [DayEntry] {
-        entries
-            .filter { $0.date < monthRange.end }
-            .sorted { $0.date < $1.date }
+        entries.filter { $0.date < monthRange.start }
     }
 
     private var accountStart: Date? {
-        entriesThroughReferenceMonth
+        entries
+            .filter { $0.date < balanceEnd }
             .map { $0.date.startOfDayLocal() }
             .min()
+    }
+
+    /// The account opens with the first entry, so earlier days carry no target.
+    private var monthTargetStart: Date {
+        max(monthRange.start, accountStart ?? monthRange.start)
     }
 
     private var monthTotals: HoursAccountTotals {
@@ -726,12 +771,12 @@ struct HoursAccountTabView: View {
         totals(for: entriesBeforeMonth)
     }
 
-    private var overallTotals: HoursAccountTotals {
-        totals(for: entriesThroughReferenceMonth)
+    private var monthTargetSeconds: Int? {
+        targetSeconds(from: monthTargetStart, to: balanceEnd)
     }
 
-    private var monthTargetSeconds: Int? {
-        targetSeconds(from: monthRange.start, to: monthRange.end)
+    private var fullMonthTargetSeconds: Int? {
+        targetSeconds(from: monthTargetStart, to: monthRange.end)
     }
 
     private var beforeMonthTargetSeconds: Int? {
@@ -739,40 +784,23 @@ struct HoursAccountTabView: View {
         return targetSeconds(from: accountStart, to: monthRange.start)
     }
 
-    private var overallTargetSeconds: Int? {
-        guard let accountStart else { return nil }
-        return targetSeconds(from: accountStart, to: monthRange.end)
-    }
-
     private var monthBalanceSeconds: Int? {
-        monthTargetSeconds.map { monthTotals.seconds - $0 }
+        guard accountStart != nil else { return nil }
+        return monthTargetSeconds.map { monthTotals.seconds - $0 }
     }
 
     private var beforeMonthBalanceSeconds: Int? {
         beforeMonthTargetSeconds.map { beforeMonthTotals.seconds - $0 }
     }
 
+    /// Always the sum of the two rows shown below it.
     private var overallBalanceSeconds: Int? {
-        overallTargetSeconds.map { overallTotals.seconds - $0 }
-    }
-
-    private var monthDays: Int {
-        max(1, Calendar.current.range(of: .day, in: .month, for: referenceMonth)?.count ?? 30)
-    }
-
-    private var activeDaysCount: Int {
-        let entriesByDate = service.makeEntriesByDateLookup(from: entries)
-        return monthEntries
-            .filter { computedSeconds(for: $0, entriesByDate: entriesByDate) > 0 }
-            .count
-    }
-
-    private var averageBalancePerDaySeconds: Int? {
-        monthBalanceSeconds.map { Int((Double($0) / Double(monthDays)).rounded()) }
+        guard let monthBalanceSeconds, let beforeMonthBalanceSeconds else { return nil }
+        return beforeMonthBalanceSeconds + monthBalanceSeconds
     }
 
     private var monthTargetProgress: Double? {
-        guard let target = monthTargetSeconds, target > 0 else { return nil }
+        guard let target = fullMonthTargetSeconds, target > 0 else { return nil }
         return min(1, max(0, Double(monthTotals.seconds) / Double(target)))
     }
 
@@ -790,233 +818,122 @@ struct HoursAccountTabView: View {
         return min(currentYear, referenceYear) - 25...max(currentYear, referenceYear) + 25
     }
 
-    private var monthBalanceCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack(alignment: .top, spacing: 14) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(monthBalanceTitle)
-                        .font(.system(.subheadline, design: .rounded).weight(.bold))
-                        .foregroundStyle(.secondary)
-                        .textCase(.uppercase)
-                    Text(monthPrimaryValue)
-                        .font(.system(.largeTitle, design: .rounded).weight(.black))
-                        .foregroundStyle(monthBalanceSeconds.map(balanceColor) ?? settings.themeAccent.color)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.58)
-                        .payScopeNumericTransition(value: monthPrimaryValue)
-                    Text(monthBalanceSubtitle)
-                        .font(.system(.caption, design: .rounded).weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(2)
+    private var balanceCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(balanceTitle)
+                    .font(.system(.subheadline, design: .rounded).weight(.medium))
+                    .foregroundStyle(.secondary)
+                Text(balanceValue)
+                    .font(.system(.largeTitle, design: .rounded).weight(.bold))
+                    .foregroundStyle(overallBalanceSeconds.map(balanceColor) ?? .primary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.58)
+                    .payScopeNumericTransition(value: balanceValue)
+                Text(balanceSubtitle)
+                    .font(.system(.footnote, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+
+            if let beforeMonthBalanceSeconds, let monthBalanceSeconds {
+                Divider()
+                VStack(spacing: 12) {
+                    valueRow(title: "Übertrag", value: signedHoursString(seconds: beforeMonthBalanceSeconds))
+                    valueRow(title: monthTitle, value: signedHoursString(seconds: monthBalanceSeconds))
                 }
-
-                Spacer(minLength: 8)
-
-                Image(systemName: monthBalanceIcon)
-                    .font(.system(.title2, design: .rounded).weight(.black))
-                    .foregroundStyle(.white)
-                    .frame(width: 48, height: 48)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(monthBalanceSeconds.map(balanceColor) ?? settings.themeAccent.color)
-                    )
             }
 
-            HStack(spacing: 10) {
-                focusPill(
-                    icon: "clock.fill",
-                    value: PayScopeFormatters.hoursString(seconds: monthTotals.seconds),
-                    label: "Ist"
+            if totalErroredDaysCount > 0 {
+                Label(
+                    "\(totalErroredDaysCount) \(totalErroredDaysCount == 1 ? "Tag" : "Tage") nicht berechnet",
+                    systemImage: "exclamationmark.triangle.fill"
                 )
-                focusPill(
-                    icon: "target",
-                    value: monthTargetSeconds.map { PayScopeFormatters.hoursString(seconds: $0) } ?? "-",
-                    label: "Soll"
+                .font(.system(.footnote, design: .rounded))
+                .foregroundStyle(.orange)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .payScopeCard(accent: settings.themeAccent.color)
+    }
+
+    private var monthCard: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(monthTitle)
+                .font(.system(.headline, design: .rounded))
+
+            VStack(spacing: 12) {
+                valueRow(title: "Ist", value: PayScopeFormatters.hoursString(seconds: monthTotals.seconds))
+                valueRow(
+                    title: isRunningMonth ? "Soll bis heute" : "Soll",
+                    value: monthTargetSeconds.map { PayScopeFormatters.hoursString(seconds: $0) } ?? "Nicht festgelegt"
                 )
             }
 
-            if let monthTargetProgress, let monthTargetSeconds {
+            if let monthTargetProgress, let fullMonthTargetSeconds {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text("Monatsziel")
-                            .font(.system(.caption, design: .rounded).weight(.bold))
-                            .foregroundStyle(.secondary)
                         Spacer()
-                        Text("\(Int((monthTargetProgress * 100).rounded()))% · \(PayScopeFormatters.hoursString(seconds: monthTargetSeconds))")
-                            .font(.system(.caption, design: .rounded).weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        Text("\(Int((monthTargetProgress * 100).rounded())) % von \(PayScopeFormatters.hoursString(seconds: fullMonthTargetSeconds))")
                             .monospacedDigit()
                             .payScopeNumericTransition(value: Int((monthTargetProgress * 100).rounded()))
                     }
+                    .font(.system(.footnote, design: .rounded))
+                    .foregroundStyle(.secondary)
 
                     GeometryReader { proxy in
                         ZStack(alignment: .leading) {
                             Capsule()
                                 .fill(settings.themeAccent.color.opacity(0.13))
                             Capsule()
-                                .fill(monthBalanceSeconds.map(balanceColor) ?? settings.themeAccent.color)
-                                .frame(width: max(10, proxy.size.width * monthTargetProgress))
+                                .fill(settings.themeAccent.color)
+                                .frame(width: max(8, proxy.size.width * monthTargetProgress))
                         }
                     }
-                    .frame(height: 10)
+                    .frame(height: 8)
+                    .accessibilityHidden(true)
                 }
             }
         }
-        .padding(20)
-        .payScopeGlassSurface(
-            accent: settings.themeAccent.color,
-            cornerRadius: 28,
-            tintOpacity: 0.07,
-            shadowOpacity: 0.09,
-            isInteractive: true
-        )
-        .payScopeLiquidGlassTapFeedback(
-            accent: monthBalanceSeconds.map(balanceColor) ?? settings.themeAccent.color,
-            in: RoundedRectangle(cornerRadius: 28, style: .continuous),
-            tintOpacity: 0.05
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .payScopeCard(accent: settings.themeAccent.color)
     }
 
-    private var overallBalanceCard: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            cardHeader(title: "Allgemein", subtitle: overallPeriodText)
-
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(overallBalanceSeconds.map(signedHoursString) ?? "-")
-                    .font(.system(.title, design: .rounded).weight(.black))
-                    .foregroundStyle(overallBalanceSeconds.map(balanceColor) ?? .secondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.64)
-                    .payScopeNumericTransition(value: overallBalanceSeconds ?? 0)
-                Spacer()
-                Text("Gesamtkonto")
-                    .font(.system(.caption, design: .rounded).weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-            }
-
-            VStack(spacing: 10) {
-                infoRow(
-                    icon: "tray.full.fill",
-                    title: "Übertrag vor Monat",
-                    value: beforeMonthBalanceSeconds.map(signedHoursString) ?? "-"
-                )
-                infoRow(
-                    icon: "calendar",
-                    title: "Monat",
-                    value: monthBalanceSeconds.map(signedHoursString) ?? "-"
-                )
-                infoRow(
-                    icon: "sum",
-                    title: "Ist gesamt",
-                    value: PayScopeFormatters.hoursString(seconds: overallTotals.seconds)
-                )
-            }
-        }
-        .payScopeCard(accent: settings.themeAccent.color, isInteractive: true)
-    }
-
-    private var detailCards: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
-            metricCard(
-                title: "Ist-Stunden",
-                value: PayScopeFormatters.hoursString(seconds: monthTotals.seconds),
-                icon: "clock",
-                tint: settings.themeAccent.color
-            )
-            metricCard(
-                title: "Soll-Stunden",
-                value: monthTargetSeconds.map { PayScopeFormatters.hoursString(seconds: $0) } ?? "Fehlt",
-                icon: "target",
-                tint: .teal
-            )
-            metricCard(
-                title: "Aktive Tage",
-                value: "\(activeDaysCount)",
-                icon: "calendar.badge.checkmark",
-                tint: .indigo
-            )
-            metricCard(
-                title: "Ø Saldo/Tag",
-                value: averageBalancePerDaySeconds.map(signedHoursString) ?? "-",
-                icon: "divide.circle",
-                tint: averageBalancePerDaySeconds.map(balanceColor) ?? .orange
-            )
-        }
-    }
-
-    private var accountFlowCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            cardHeader(title: "Kontoaufbau", subtitle: "")
-
-            VStack(spacing: 10) {
-                infoRow(
-                    icon: "arrow.uturn.backward.circle.fill",
-                    title: "Startsaldo",
-                    value: beforeMonthBalanceSeconds.map(signedHoursString) ?? "-"
-                )
-                infoRow(
-                    icon: "plusminus.circle.fill",
-                    title: "Monatssaldo",
-                    value: monthBalanceSeconds.map(signedHoursString) ?? "-"
-                )
-                infoRow(
-                    icon: "equal.circle.fill",
-                    title: "Stand nach Monat",
-                    value: overallBalanceSeconds.map(signedHoursString) ?? "-"
-                )
-                if totalErroredDaysCount > 0 {
-                    infoRow(
-                        icon: "exclamationmark.triangle.fill",
-                        title: "Nicht berechnet",
-                        value: "\(totalErroredDaysCount) \(totalErroredDaysCount == 1 ? "Tag" : "Tage")"
-                    )
-                }
-            }
-        }
-        .payScopeCard(accent: settings.themeAccent.color, isInteractive: true)
-    }
-
-    private var monthBalanceTitle: String {
-        guard let monthBalanceSeconds else { return "Ist-Stunden" }
-        if monthBalanceSeconds > 0 { return "Überstunden" }
-        if monthBalanceSeconds < 0 { return "Minusstunden" }
+    private var balanceTitle: String {
+        guard let overallBalanceSeconds else { return "Ist-Stunden" }
+        if overallBalanceSeconds > 0 { return "Überstunden" }
+        if overallBalanceSeconds < 0 { return "Minusstunden" }
         return "Ausgeglichen"
     }
 
-    private var monthPrimaryValue: String {
-        monthBalanceSeconds.map(signedHoursString) ?? PayScopeFormatters.hoursString(seconds: monthTotals.seconds)
+    private var balanceValue: String {
+        overallBalanceSeconds.map(signedHoursString) ?? PayScopeFormatters.hoursString(seconds: monthTotals.seconds)
     }
 
-    private var monthBalanceSubtitle: String {
-        guard let monthBalanceSeconds else {
-            return "Kein Wochenziel gesetzt"
-        }
-        if monthBalanceSeconds > 0 {
-            return "Mehr gearbeitet als Soll im ausgewählten Monat"
-        }
-        if monthBalanceSeconds < 0 {
-            return "Weniger gearbeitet als Soll im ausgewählten Monat"
-        }
-        return "Ist und Soll sind für diesen Monat gleich"
-    }
-
-    private var monthBalanceIcon: String {
-        guard let monthBalanceSeconds else { return "clock.fill" }
-        if monthBalanceSeconds > 0 { return "plus.circle.fill" }
-        if monthBalanceSeconds < 0 { return "minus.circle.fill" }
-        return "checkmark.seal.fill"
-    }
-
-    private var overallPeriodText: String {
+    private var balanceSubtitle: String {
         guard let accountStart else { return "Noch keine Einträge bis zu diesem Monat" }
-        return "Seit \(PayScopeFormatters.day.string(from: accountStart))"
+        guard overallBalanceSeconds != nil else { return "Kein Wochenziel gesetzt" }
+        let start = PayScopeFormatters.day.string(from: accountStart)
+        return isRunningMonth ? "Stand heute, seit \(start)" : "Stand Ende \(monthTitle), seit \(start)"
     }
 
     private var totalErroredDaysCount: Int {
         monthTotals.erroredDaysCount + beforeMonthTotals.erroredDaysCount
+    }
+
+    private func valueRow(title: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 8)
+            Text(value)
+                .fontWeight(.semibold)
+                .monospacedDigit()
+                .payScopeNumericTransition(value: value)
+        }
+        .font(.system(.subheadline, design: .rounded))
+        .accessibilityElement(children: .combine)
     }
 
     private var hoursAccountLargeTitle: some View {
@@ -1085,123 +1002,6 @@ struct HoursAccountTabView: View {
         }
     }
 
-    private func focusPill(icon: String, value: String, label: String) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: icon)
-                .font(.system(.caption, design: .rounded).weight(.black))
-                .foregroundStyle(settings.themeAccent.color)
-                .frame(width: 28, height: 28)
-                .payScopeLiquidGlassIcon(accent: settings.themeAccent.color, tintOpacity: 0.12, shadowOpacity: 0.06)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(value)
-                    .font(.system(.headline, design: .rounded).weight(.bold))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                    .payScopeNumericTransition(value: value)
-                Text(label)
-                    .font(.system(.caption2, design: .rounded).weight(.bold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(Color(.systemBackground).opacity(0.72))
-        )
-    }
-
-    private func metricCard(title: String, value: String, icon: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: icon)
-                .font(.system(.subheadline, design: .rounded).weight(.black))
-                .foregroundStyle(tint)
-                .frame(width: 34, height: 34)
-                .payScopeLiquidGlassIcon(
-                    accent: tint,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous),
-                    tintOpacity: 0.12,
-                    shadowOpacity: 0.06
-                )
-
-            Spacer(minLength: 0)
-
-            Text(value)
-                .font(.system(.title3, design: .rounded).weight(.black))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.56)
-                .payScopeNumericTransition(value: value)
-            Text(title)
-                .font(.system(.caption, design: .rounded).weight(.bold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 138, alignment: .topLeading)
-        .payScopeGlassSurface(
-            accent: settings.themeAccent.color,
-            cornerRadius: 22,
-            tintOpacity: 0.052,
-            shadowOpacity: 0.07,
-            isInteractive: true
-        )
-        .payScopeLiquidGlassTapFeedback(
-            accent: tint,
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous),
-            tintOpacity: 0.05
-        )
-    }
-
-    private func cardHeader(title: String, subtitle: String) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.system(.headline, design: .rounded).weight(.black))
-                if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(.caption, design: .rounded).weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Spacer()
-        }
-    }
-
-    private func infoRow(icon: String, title: String, value: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(.caption, design: .rounded).weight(.black))
-                .foregroundStyle(settings.themeAccent.color)
-                .frame(width: 30, height: 30)
-                .payScopeLiquidGlassIcon(accent: settings.themeAccent.color, tintOpacity: 0.13, shadowOpacity: 0.06)
-
-            Text(title)
-                .font(.system(.subheadline, design: .rounded).weight(.bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.74)
-
-            Spacer(minLength: 8)
-
-            Text(value)
-                .font(.system(.subheadline, design: .rounded).weight(.black))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-                .payScopeNumericTransition(value: value)
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(.systemBackground).opacity(0.62))
-        )
-    }
-
     private func totals(for source: [DayEntry]) -> HoursAccountTotals {
         let entriesByDate = service.makeEntriesByDateLookup(from: entries)
         return source.reduce(into: HoursAccountTotals()) { totals, entry in
@@ -1212,16 +1012,6 @@ struct HoursAccountTabView: View {
             case .error:
                 totals.erroredDaysCount += 1
             }
-        }
-    }
-
-    private func computedSeconds(for day: DayEntry, entriesByDate: [Date: DayEntry]) -> Int {
-        let result = service.dayComputation(for: day, entriesByDate: entriesByDate, settings: settings)
-        switch result {
-        case let .ok(seconds, _), let .warning(seconds, _, _):
-            return max(0, seconds)
-        case .error:
-            return 0
         }
     }
 
@@ -1259,7 +1049,10 @@ struct HoursAccountTabView: View {
         isLoadingData = true
         defer { isLoadingData = false }
 
-        let localSnapshot = deduplicateEntriesByLocalDayKeepingNewest(localStore.loadAll())
+        let localEntries = mode == .localOnly
+            ? localStore.loadAll()
+            : await localStore.loadAllInBackground()
+        let localSnapshot = deduplicateEntriesByLocalDayKeepingNewest(localEntries)
             .filter { $0.date < monthRange.end }
         if mode == .localOnly || entries.isEmpty {
             applyEntriesIfChanged(localSnapshot)
@@ -1286,7 +1079,7 @@ struct HoursAccountTabView: View {
                 .filter { $0.date < monthRange.end }
 
             applyEntriesIfChanged(mergedEntries)
-            localStore.upsertMany(cloudEntriesWithoutLocallyDeleted, notify: false)
+            localStore.upsertManyInBackground(cloudEntriesWithoutLocallyDeleted)
         } catch {
             applyEntriesIfChanged(localSnapshot)
         }

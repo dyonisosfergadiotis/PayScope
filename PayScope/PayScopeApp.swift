@@ -212,28 +212,6 @@ struct PayScope_WidgetsAttributes: ActivityAttributes {
 @MainActor
 enum PayScopeLiveActivityManager {
     private static let service = CalculationService()
-    private static let rectangularWidgetKind = "PayScopeRectangularLockScreenWidget"
-    private static let inlineWidgetKind = "PayScopeInlineLockScreenWidget"
-    private static let rectangularWidgetAppGroupIdentifier = "group.DyonisosFergadiotis.PayScope"
-    private static let rectangularWidgetSnapshotKey = "payscope.rectangularWidgetSnapshot.v1"
-
-    private struct RectangularWidgetSnapshot: Codable {
-        let themeAccentRawValue: String
-        let isShiftActive: Bool
-        let shiftCategoryTitle: String?
-        let shiftCategoryIcon: String?
-        let shiftStart: Date?
-        let shiftEnd: Date?
-        let shiftDurationSeconds: Int
-        let workedReferenceStart: Date?
-        let workedTodaySeconds: Int?
-        let completedPayCents: Int?
-        let nextShiftStart: Date?
-        let isAllDayStatus: Bool?
-        let allDayYear: Int?
-        let allDayMonth: Int?
-        let allDayDay: Int?
-    }
 
     static func syncAtAppLaunch(settings: Settings, entries: [DayEntry], now: Date = .now) async {
         await syncLocally(settings: settings, entries: entries, now: now)
@@ -244,7 +222,7 @@ enum PayScopeLiveActivityManager {
     }
 
     private static func syncLocally(settings: Settings, entries: [DayEntry], now: Date) async {
-        persistRectangularWidgetSnapshot(settings: settings, entries: entries, now: now)
+        syncWidgets(settings: settings, entries: entries)
 
         guard settings.effectiveShowLiveActivity else {
             await endAllActivities()
@@ -261,119 +239,43 @@ enum PayScopeLiveActivityManager {
         await startOrUpdate(with: payload)
     }
 
-    static func syncLockScreenWidgets(settings: Settings, entries: [DayEntry], now: Date = .now) {
-        persistRectangularWidgetSnapshot(settings: settings, entries: entries, now: now)
+    /// Hands the plan to the widgets and reloads them only if it changed.
+    static func syncWidgets(settings: Settings, entries: [DayEntry]) {
+        guard PayScopeWidgetStore.save(widgetSchedule(settings: settings, entries: entries)) else { return }
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
-    private static func persistRectangularWidgetSnapshot(settings: Settings, entries: [DayEntry], now: Date) {
-        guard let defaults = UserDefaults(suiteName: rectangularWidgetAppGroupIdentifier) else { return }
-
-        let snapshot = rectangularWidgetSnapshot(settings: settings, entries: entries, now: now)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-
-        defaults.set(data, forKey: rectangularWidgetSnapshotKey)
-        WidgetCenter.shared.reloadTimelines(ofKind: rectangularWidgetKind)
-        WidgetCenter.shared.reloadTimelines(ofKind: inlineWidgetKind)
-    }
-
-    private static func rectangularWidgetSnapshot(settings: Settings, entries: [DayEntry], now: Date) -> RectangularWidgetSnapshot {
-        let dayStart = now.startOfDayLocal()
-        let payload = launchPayload(settings: settings, entries: entries, now: now)
-
-        if let payload, now >= payload.timelineStart, now < payload.timelineEnd {
-            return RectangularWidgetSnapshot(
-                themeAccentRawValue: payload.themeAccentRawValue,
-                isShiftActive: true,
-                shiftCategoryTitle: payload.shiftCategoryTitle,
-                shiftCategoryIcon: payload.shiftCategoryIcon,
-                shiftStart: payload.timelineStart,
-                shiftEnd: payload.timelineEnd,
-                shiftDurationSeconds: max(0, Int(payload.timelineEnd.timeIntervalSince(payload.timelineStart))),
-                workedReferenceStart: payload.workedReferenceStart,
-                workedTodaySeconds: payload.workedTodaySeconds,
-                completedPayCents: payload.completedPayCents,
-                nextShiftStart: settings.effectiveWidgetShowsNextShift ? payload.nextShiftStart : nil,
-                isAllDayStatus: nil,
-                allDayYear: nil,
-                allDayMonth: nil,
-                allDayDay: nil
-            )
-        }
-
-        if settings.effectiveWidgetShowsAllDayStatus, let allDayEntry = entries.first(where: {
-            $0.date.isSameLocalDay(as: dayStart) &&
-            ($0.type == .vacation || $0.type == .holiday || $0.type == .sick)
-        }) {
-            let dayComponents = Calendar.current.dateComponents([.year, .month, .day], from: dayStart)
-            return RectangularWidgetSnapshot(
-                themeAccentRawValue: settings.themeAccent.rawValue,
-                isShiftActive: false,
-                shiftCategoryTitle: shiftTitle(for: allDayEntry.type),
-                shiftCategoryIcon: shiftIcon(for: allDayEntry.type),
-                shiftStart: nil,
-                shiftEnd: nil,
-                shiftDurationSeconds: 0,
-                workedReferenceStart: nil,
-                workedTodaySeconds: nil,
-                completedPayCents: nil,
-                nextShiftStart: settings.effectiveWidgetShowsNextShift ? nextUpcomingShiftStart(after: now, entries: entries) : nil,
-                isAllDayStatus: true,
-                allDayYear: dayComponents.year,
-                allDayMonth: dayComponents.month,
-                allDayDay: dayComponents.day
-            )
-        }
-
-        if let payload, settings.effectiveWidgetShowsNextShift {
-            let isShiftActive = now >= payload.timelineStart && now < payload.timelineEnd
-            return RectangularWidgetSnapshot(
-                themeAccentRawValue: payload.themeAccentRawValue,
-                isShiftActive: isShiftActive,
-                shiftCategoryTitle: payload.shiftCategoryTitle,
-                shiftCategoryIcon: payload.shiftCategoryIcon,
-                shiftStart: payload.timelineStart,
-                shiftEnd: payload.timelineEnd,
-                shiftDurationSeconds: max(0, Int(payload.timelineEnd.timeIntervalSince(payload.timelineStart))),
-                workedReferenceStart: payload.workedReferenceStart,
-                workedTodaySeconds: payload.workedTodaySeconds,
-                completedPayCents: payload.completedPayCents,
-                nextShiftStart: payload.nextShiftStart,
-                isAllDayStatus: nil,
-                allDayYear: nil,
-                allDayMonth: nil,
-                allDayDay: nil
-            )
-        }
-
-        let nextShiftStart = settings.effectiveWidgetShowsNextShift ? nextUpcomingShiftStart(after: now, entries: entries) : nil
-        let nextShiftCategoryIcon: String?
-        let nextShiftCategoryTitle: String?
-        if let nextShiftStart {
-            let nextShiftDay = nextShiftStart.startOfDayLocal()
-            let nextShiftEntry = entries.first(where: { $0.date.isSameLocalDay(as: nextShiftDay) })
-            nextShiftCategoryIcon = shiftIcon(for: nextShiftEntry?.type)
-            nextShiftCategoryTitle = shiftTitle(for: nextShiftEntry?.type)
-        } else {
-            nextShiftCategoryIcon = nil
-            nextShiftCategoryTitle = nil
-        }
-
-        return RectangularWidgetSnapshot(
-            themeAccentRawValue: settings.themeAccent.rawValue,
-            isShiftActive: false,
-            shiftCategoryTitle: nextShiftCategoryTitle,
-            shiftCategoryIcon: nextShiftCategoryIcon,
-            shiftStart: nil,
-            shiftEnd: nil,
-            shiftDurationSeconds: 0,
-            workedReferenceStart: nil,
-            workedTodaySeconds: nil,
-            completedPayCents: nil,
-            nextShiftStart: nextShiftStart,
-            isAllDayStatus: nil,
-            allDayYear: nil,
-            allDayMonth: nil,
-            allDayDay: nil
+    static func widgetSchedule(settings: Settings, entries: [DayEntry], now: Date = .now) -> PayScopeWidgetSchedule {
+        let firstDay = service.weekStartDate(for: now).addingDays(-1)
+        let lastDay = now.startOfDayLocal().addingDays(35)
+        var context = CalculationContext(
+            entries: entries.map(CalculationInputSnapshot.init),
+            settings: CalculationSettingsSnapshot(settings)
+        )
+        let days = entries
+            .filter { $0.isRealTrackedDay }
+            .compactMap { entry -> PayScopeWidgetSchedule.Day? in
+                let day = entry.date.startOfDayLocal()
+                guard day >= firstDay, day <= lastDay else { return nil }
+                let isShift = shiftCandidate(on: day, entries: [entry]) != nil
+                let result = context.dayComputation(for: CalculationInputSnapshot(entry))
+                return PayScopeWidgetSchedule.Day(
+                    kind: isShift ? .shift : .allDay,
+                    day: day,
+                    title: shiftTitle(for: entry.type),
+                    icon: shiftIcon(for: entry.type),
+                    start: isShift ? entry.shiftStart : nil,
+                    end: isShift ? entry.shiftEnd : nil,
+                    paidSeconds: result.valueSecondsOrZero,
+                    payCents: result.valueCentsOrZero
+                )
+            }
+            .sorted { $0.day < $1.day }
+        return PayScopeWidgetSchedule(
+            accentRawValue: settings.themeAccent.rawValue,
+            showsNextShift: settings.effectiveWidgetShowsNextShift,
+            showsAllDayStatus: settings.effectiveWidgetShowsAllDayStatus,
+            days: days
         )
     }
 
@@ -748,27 +650,6 @@ enum PayScopeLiveActivityManager {
             shiftIcon(for: candidate.entry?.type),
             max(0, candidate.entry?.breakSeconds ?? 0)
         )
-    }
-
-    private static func nextUpcomingShiftStart(after now: Date, entries: [DayEntry]) -> Date? {
-        nextExplicitUpcomingShiftCandidate(after: now, entries: entries)?.start
-    }
-
-    private static func nextExplicitUpcomingShiftCandidate(after now: Date, entries: [DayEntry]) -> ShiftCandidate? {
-        let dayStart = now.startOfDayLocal()
-
-        for dayOffset in 0...21 {
-            let candidateDayStart = dayStart.addingDays(dayOffset)
-            guard let candidate = shiftCandidate(on: candidateDayStart, entries: entries) else {
-                continue
-            }
-            guard candidate.start > now, candidate.end > now else {
-                continue
-            }
-            return candidate
-        }
-
-        return nil
     }
 
     private static func shiftDurationSeconds(

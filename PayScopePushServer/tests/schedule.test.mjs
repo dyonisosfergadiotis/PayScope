@@ -71,3 +71,28 @@ test('short shifts update at start and absent following shifts need no update',a
  p.shifts[0].state={};await object.replace({...p,revision:2});
  assert.equal(values.get('jobs').some(j=>j.kind==='update'),false);
 });
+
+test('widget token schedules a refresh at both shift boundaries',async()=>{
+ const {object,values}=fixture(),p={...plan(),widgetToken:'d'.repeat(64)};
+ await object.replace(p);
+ const jobs=values.get('jobs').filter(j=>j.kind==='widget');
+ assert.deepEqual(jobs.map(j=>j.at),[p.shifts[0].start+1,p.shifts[0].end+1]);
+ await object.replace({...p,revision:2,widgetToken:undefined});
+ assert.equal(values.get('jobs').some(j=>j.kind==='widget'),false);
+});
+test('widget refresh uses the WidgetKit push type, topic and payload',async()=>{
+ const {object,values}=fixture(),p={...plan(),widgetToken:'d'.repeat(64),reminders:false,live:'off'};
+ const keys=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+ object.env={APNS_KEY:keys.privateKey.export({type:'pkcs8',format:'pem'}),APNS_KEY_ID:'K',APNS_TEAM_ID:'T',BUNDLE_ID:'app'};
+ object.initializeAuth();object.ctx.storage.sql.exec('INSERT INTO identity VALUES (1,?,0)','test');
+ p.shifts[0].start=Date.now()/1000-2;
+ await object.replace(p);
+ const original=globalThis.fetch;let sent;
+ globalThis.fetch=async(url,init)=>{sent={url,...init};return new Response(null,{status:200});};
+ try{await object.alarm();}finally{globalThis.fetch=original;}
+ assert.ok(sent.url.endsWith('/3/device/'+'d'.repeat(64)));
+ assert.equal(sent.headers['apns-push-type'],'widgets');
+ assert.equal(sent.headers['apns-topic'],'app.push-type.widgets');
+ assert.deepEqual(JSON.parse(sent.body),{aps:{'content-changed':true}});
+ assert.equal(values.get('jobs').filter(j=>j.kind==='widget').length,1);
+});

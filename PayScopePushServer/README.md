@@ -8,6 +8,10 @@ In Settings → Push & Erinnerungen, enable automatic pushes and allow notificat
 
 The app sends a replacement snapshot for up to 35 days through RootView's merged local/iCloud schedule. Deleted shifts cancel pending jobs. Disabling automatic pushes must successfully sync before the server stops pending deliveries. The status and last successful sync are shown in settings. App opening and local changes retry failed synchronization. A closed/offline app cannot forward changes from other devices until it runs again.
 
+## Widgets
+
+When the plan carries `widgetToken`, the server sends a WidgetKit push (`apns-push-type: widgets`) at the start and end of each shift. WidgetKit budgets these pushes, so they only back up the timeline the widgets already hold. They carry no data: the widgets read the plan the app last stored in the app group. Changes from other devices still arrive through the silent CloudKit push, which wakes the app and rewrites that plan.
+
 ## Build and deploy
 
 `npm ci`, `npm test`, `npm run build`, `npx tsc`.

@@ -101,10 +101,10 @@ struct PayScopeThemeTokens {
         }
 
         return PayScopeThemeTokens(
-            backgroundBase: Color(red: 0.055, green: 0.06, blue: 0.074),
-            backgroundBaseSecondary: Color(red: 0.105, green: 0.108, blue: 0.13),
-            backgroundAccentOpacity: 0.13,
-            backgroundAccentSecondaryOpacity: 0.065,
+            backgroundBase: Color(red: 0.075, green: 0.078, blue: 0.095),
+            backgroundBaseSecondary: Color(red: 0.12, green: 0.125, blue: 0.15),
+            backgroundAccentOpacity: 0.115,
+            backgroundAccentSecondaryOpacity: 0.055,
             surfaceFill: Color(.secondarySystemBackground).opacity(0.58),
             elevatedSurfaceFill: Color(.secondarySystemBackground).opacity(0.72),
             surfaceStroke: Color.white.opacity(0.13),
@@ -112,6 +112,32 @@ struct PayScopeThemeTokens {
             shadowOpacity: 0.16,
             categoryTintOpacity: 0.085,
             highlightOpacity: 0.18
+        )
+    }
+
+    /// Custom fills don't adapt on their own the way system glass does.
+    static func resolve(
+        for colorScheme: ColorScheme,
+        reduceTransparency: Bool,
+        contrast: ColorSchemeContrast
+    ) -> PayScopeThemeTokens {
+        let base = resolve(for: colorScheme)
+        let increasedContrast = contrast == .increased
+        guard reduceTransparency || increasedContrast else { return base }
+
+        let solidFill = colorScheme == .light ? Color.white : Color(.secondarySystemBackground)
+        return PayScopeThemeTokens(
+            backgroundBase: base.backgroundBase,
+            backgroundBaseSecondary: base.backgroundBaseSecondary,
+            backgroundAccentOpacity: base.backgroundAccentOpacity,
+            backgroundAccentSecondaryOpacity: base.backgroundAccentSecondaryOpacity,
+            surfaceFill: solidFill,
+            elevatedSurfaceFill: solidFill,
+            surfaceStroke: increasedContrast ? Color.primary.opacity(0.5) : base.surfaceStroke,
+            glassTintOpacity: base.glassTintOpacity,
+            shadowOpacity: base.shadowOpacity,
+            categoryTintOpacity: base.categoryTintOpacity,
+            highlightOpacity: base.highlightOpacity
         )
     }
 }
@@ -205,22 +231,12 @@ extension View {
     func payScopeBackground(accent: Color, intensity: Double = 1) -> some View {
         modifier(PayScopeBackground(accent: accent, intensity: intensity))
     }
-
-    func payScopeNumericTransition<Value: Equatable>(value: Value) -> some View {
-        self
-            .contentTransition(.numericText())
-            .animation(.snappy(duration: 0.32), value: value)
-    }
-
-    func payScopeTextTransition<Value: Equatable>(value: Value) -> some View {
-        self
-            .contentTransition(.interpolate)
-            .animation(.snappy(duration: 0.32), value: value)
-    }
 }
 
 struct PayScopeSurfaceStyle: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     let accent: Color
     let cornerRadius: CGFloat
@@ -228,7 +244,11 @@ struct PayScopeSurfaceStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         let depth = CGFloat(max(0, emphasis))
-        let tokens = PayScopeThemeTokens.resolve(for: colorScheme)
+        let tokens = PayScopeThemeTokens.resolve(
+            for: colorScheme,
+            reduceTransparency: reduceTransparency,
+            contrast: contrast
+        )
         let normalizedEmphasis = min(1, max(0, emphasis))
 
         content
@@ -248,7 +268,7 @@ struct PayScopeSurfaceStyle: ViewModifier {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(.white.opacity(colorScheme == .light ? 0.58 : 0.18), lineWidth: 0.9)
+                    .stroke(contrast == .increased ? tokens.surfaceStroke : .white.opacity(colorScheme == .light ? 0.58 : 0.18), lineWidth: 0.9)
                     .allowsHitTesting(false)
             )
             .overlay(
@@ -268,6 +288,8 @@ extension View {
 
 struct PayScopeContentSurfaceStyle<SurfaceShape: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     let accent: Color
     let shape: SurfaceShape
@@ -276,7 +298,11 @@ struct PayScopeContentSurfaceStyle<SurfaceShape: InsettableShape>: ViewModifier 
 
     func body(content: Content) -> some View {
         let normalizedEmphasis = min(1, max(0, emphasis))
-        let tokens = PayScopeThemeTokens.resolve(for: colorScheme)
+        let tokens = PayScopeThemeTokens.resolve(
+            for: colorScheme,
+            reduceTransparency: reduceTransparency,
+            contrast: contrast
+        )
 
         content
             .background(
@@ -336,6 +362,8 @@ extension View {
 
 struct PayScopeIconBadgeStyle<IconShape: InsettableShape>: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     let accent: Color
     let shape: IconShape
@@ -343,7 +371,11 @@ struct PayScopeIconBadgeStyle<IconShape: InsettableShape>: ViewModifier {
 
     func body(content: Content) -> some View {
         let normalizedProminence = min(1, max(0, prominence))
-        let tokens = PayScopeThemeTokens.resolve(for: colorScheme)
+        let tokens = PayScopeThemeTokens.resolve(
+            for: colorScheme,
+            reduceTransparency: reduceTransparency,
+            contrast: contrast
+        )
 
         content
             .background(
@@ -399,14 +431,27 @@ struct PayScopeGlassSurfaceStyle: ViewModifier {
     let shadowOpacity: Double
     let isInteractive: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .payScopeContentSurface(
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+
+        if isInteractive {
+            content.payScopeNativeGlass(
                 accent: accent,
-                cornerRadius: cornerRadius,
-                emphasis: min(0.55, tintOpacity * 4),
-                shadowOpacity: shadowOpacity
+                in: shape,
+                tintOpacity: tintOpacity,
+                shadowOpacity: shadowOpacity,
+                isInteractive: true
             )
+        } else {
+            content
+                .payScopeContentSurface(
+                    accent: accent,
+                    cornerRadius: cornerRadius,
+                    emphasis: min(0.55, tintOpacity * 4),
+                    shadowOpacity: shadowOpacity
+                )
+        }
     }
 }
 
@@ -491,12 +536,50 @@ struct PayScopeLiquidGlassStyle: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .payScopeContentSurface(
+            .payScopeNativeGlass(
                 accent: accent,
-                cornerRadius: cornerRadius,
-                emphasis: min(0.5, tintOpacity * 4),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+                tintOpacity: tintOpacity,
                 shadowOpacity: 0.06
             )
+    }
+}
+
+struct PayScopeNativeGlassStyle<SurfaceShape: InsettableShape>: ViewModifier {
+    let accent: Color
+    let shape: SurfaceShape
+    let tintOpacity: Double
+    let shadowOpacity: Double
+    let isInteractive: Bool
+
+    func body(content: Content) -> some View {
+        let tint = accent.opacity(min(0.18, max(0.025, tintOpacity)))
+        let baseGlass = Glass.regular.tint(tint)
+        let glass = isInteractive ? baseGlass.interactive() : baseGlass
+
+        content
+            .glassEffect(glass, in: shape)
+            .shadow(color: .black.opacity(shadowOpacity), radius: 8, x: 0, y: 4)
+    }
+}
+
+extension View {
+    func payScopeNativeGlass<SurfaceShape: InsettableShape>(
+        accent: Color,
+        in shape: SurfaceShape,
+        tintOpacity: Double = 0.06,
+        shadowOpacity: Double = 0.06,
+        isInteractive: Bool = false
+    ) -> some View {
+        modifier(
+            PayScopeNativeGlassStyle(
+                accent: accent,
+                shape: shape,
+                tintOpacity: tintOpacity,
+                shadowOpacity: shadowOpacity,
+                isInteractive: isInteractive
+            )
+        )
     }
 }
 
@@ -513,13 +596,20 @@ struct PayScopeLiquidGlassIconStyle<IconShape: InsettableShape>: ViewModifier {
     let shadowOpacity: Double
     let isInteractive: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        content
-            .payScopeIconBadge(
+        // Glass is reserved for controls; decorative icons sit on a calm tint.
+        if isInteractive {
+            content.payScopeNativeGlass(
                 accent: accent,
                 in: shape,
-                prominence: min(1, tintOpacity * 5)
+                tintOpacity: tintOpacity,
+                shadowOpacity: shadowOpacity,
+                isInteractive: true
             )
+        } else {
+            content.payScopeIconBadge(accent: accent, in: shape)
+        }
     }
 }
 
@@ -576,42 +666,59 @@ struct PayScopeGlassControlGroup<Content: View>: View {
 
 struct PayScopeGlassControlStyle: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     let accent: Color
     let cornerRadius: CGFloat
     let tintOpacity: Double
     let isInteractive: Bool
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let tokens = PayScopeThemeTokens.resolve(for: colorScheme)
+        let tokens = PayScopeThemeTokens.resolve(
+            for: colorScheme,
+            reduceTransparency: reduceTransparency,
+            contrast: contrast
+        )
         let activeTint = min(0.14, max(0.06, tintOpacity))
 
-        content
-            .background(
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                tokens.elevatedSurfaceFill,
-                                accent.opacity(activeTint * (colorScheme == .light ? 0.82 : 0.62)),
-                                tokens.surfaceFill
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+        if isInteractive {
+            content.payScopeNativeGlass(
+                accent: accent,
+                in: shape,
+                tintOpacity: activeTint,
+                shadowOpacity: 0.045,
+                isInteractive: true
+            )
+        } else {
+            content
+                .background(
+                    shape
+                        .fill(
+                            LinearGradient(
+                                colors: [
+                                    tokens.elevatedSurfaceFill,
+                                    accent.opacity(activeTint * (colorScheme == .light ? 0.82 : 0.62)),
+                                    tokens.surfaceFill
+                                ],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            )
                         )
-                    )
-            )
-            .overlay(
-                shape
-                    .stroke(tokens.surfaceStroke, lineWidth: 0.75)
-                    .allowsHitTesting(false)
-            )
-            .overlay(
-                shape
-                    .stroke(accent.opacity(activeTint * (isInteractive ? 1.5 : 1.05)), lineWidth: 0.85)
-                    .allowsHitTesting(false)
-            )
+                )
+                .overlay(
+                    shape
+                        .stroke(tokens.surfaceStroke, lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                )
+                .overlay(
+                    shape
+                        .stroke(accent.opacity(activeTint * 1.05), lineWidth: 0.85)
+                        .allowsHitTesting(false)
+                )
+        }
     }
 }
 
@@ -633,36 +740,9 @@ extension View {
     }
 }
 
-struct PayScopeLiquidGlassTapFeedbackStyle<FeedbackShape: InsettableShape>: ViewModifier {
-    @State private var isAnimatingTap = false
-
-    let accent: Color
-    let shape: FeedbackShape
-    let tintOpacity: Double
-    let pressedScale: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .contentShape(shape)
-            .scaleEffect(isAnimatingTap ? pressedScale : 1)
-            .simultaneousGesture(
-                TapGesture()
-                    .onEnded {
-                        withAnimation(.smooth(duration: 0.14, extraBounce: 0.18)) {
-                            isAnimatingTap = true
-                        }
-
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                            withAnimation(.smooth(duration: 0.32, extraBounce: 0)) {
-                                isAnimatingTap = false
-                            }
-                        }
-                    }
-            )
-    }
-}
-
 struct PayScopeLiquidGlassPressButtonStyle<FeedbackShape: InsettableShape>: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let accent: Color
     let shape: FeedbackShape
     let tintOpacity: Double
@@ -671,60 +751,28 @@ struct PayScopeLiquidGlassPressButtonStyle<FeedbackShape: InsettableShape>: Butt
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .contentShape(shape)
-            .scaleEffect(configuration.isPressed ? pressedScale : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1)
             .opacity(configuration.isPressed ? 0.9 : 1)
-            .animation(.smooth(duration: 0.16, extraBounce: 0.12), value: configuration.isPressed)
-    }
-}
-
-extension View {
-    func payScopeLiquidGlassTapFeedback<FeedbackShape: InsettableShape>(
-        accent: Color,
-        in shape: FeedbackShape,
-        tintOpacity: Double = 0.055,
-        pressedScale: CGFloat = 0.988
-    ) -> some View {
-        modifier(
-            PayScopeLiquidGlassTapFeedbackStyle(
-                accent: accent,
-                shape: shape,
-                tintOpacity: tintOpacity,
-                pressedScale: pressedScale
-            )
-        )
+            .animation(PayScopeMotion.press, value: configuration.isPressed)
     }
 }
 
 struct CardStyle: ViewModifier {
     let accent: Color
-    let isInteractive: Bool
 
-    @ViewBuilder
     func body(content: Content) -> some View {
-        let geometry = PayScopeModalGeometry.sheet
-        let shape = RoundedRectangle(cornerRadius: geometry.innerCornerRadius, style: .continuous)
-        let card = content
+        content
             .padding(16)
-            .payScopeGlassSurface(
+            .payScopeContentSurface(
                 accent: accent,
-                cornerRadius: geometry.innerCornerRadius,
-                tintOpacity: 0.055,
-                shadowOpacity: 0.075,
-                isInteractive: isInteractive
+                cornerRadius: PayScopeModalGeometry.sheet.innerCornerRadius
             )
-
-        if isInteractive {
-            card
-                .payScopeLiquidGlassTapFeedback(accent: accent, in: shape)
-        } else {
-            card
-        }
     }
 }
 
 extension View {
-    func payScopeCard(accent: Color, isInteractive: Bool = false) -> some View {
-        modifier(CardStyle(accent: accent, isInteractive: isInteractive))
+    func payScopeCard(accent: Color) -> some View {
+        modifier(CardStyle(accent: accent))
     }
 }
 
@@ -767,6 +815,7 @@ extension View {
 
 struct PayScopePrimaryButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let accent: Color
 
@@ -774,7 +823,7 @@ struct PayScopePrimaryButtonStyle: ButtonStyle {
         let tokens = PayScopeThemeTokens.resolve(for: colorScheme)
 
         configuration.label
-            .font(.system(.subheadline, design: .rounded).weight(.bold))
+            .font(.system(.subheadline, design: .rounded).weight(.semibold))
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .foregroundStyle(.white)
@@ -794,18 +843,24 @@ struct PayScopePrimaryButtonStyle: ButtonStyle {
             )
             .shadow(color: .black.opacity(tokens.shadowOpacity + 0.04), radius: 7, x: 0, y: 4)
             .opacity(configuration.isPressed ? 0.9 : 1)
-            .scaleEffect(configuration.isPressed ? 0.985 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
+            .animation(PayScopeMotion.press, value: configuration.isPressed)
     }
 }
 
 struct PayScopeSecondaryButtonStyle: ButtonStyle {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     let accent: Color
 
     func makeBody(configuration: Configuration) -> some View {
-        let tokens = PayScopeThemeTokens.resolve(for: colorScheme)
+        let tokens = PayScopeThemeTokens.resolve(
+            for: colorScheme,
+            reduceTransparency: reduceTransparency,
+            contrast: contrast
+        )
 
         configuration.label
             .font(.system(.subheadline, design: .rounded).weight(.semibold))
@@ -829,7 +884,7 @@ struct PayScopeSecondaryButtonStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                     .stroke(accent.opacity(colorScheme == .light ? 0.24 : 0.32), lineWidth: 1)
             )
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(PayScopeMotion.press, value: configuration.isPressed)
     }
 }
 

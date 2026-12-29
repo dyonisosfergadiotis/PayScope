@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DayEditorView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var cloudKitService: CloudKitService
     private let localStore = LocalDayEntryStore.shared
 
@@ -72,18 +73,26 @@ struct DayEditorView: View {
     @State private var endMinute: Int = 0
     @State private var hasStartMinute = false
     @State private var hasEndMinute = false
+    @State private var endTimeFocusRequest = 0
     @State private var manualBreakOverrideMinutes: Int?
 
     @State private var isApplyingLoad = false
     @State private var isDateEditorVisible = false
+    /// A day whose existing entry would replace the current input; needs a decision.
+    @State private var conflictingDay: Date?
+    @State private var showDateConflict = false
+    /// The day the current input was moved to. Loading must not replace it.
+    @State private var carriedDraftDay: Date?
     @State private var selectedDate = Date().startOfDayLocal()
     @State private var manualWorkedSeconds: Int = 0
     @State private var creditedOverrideSeconds: Int?
     @State private var editingShortcutIndex: Int?
     @State private var shortcutDraftStartMinute: Int = 9 * 60
     @State private var shortcutDraftEndMinute: Int = 17 * 60
-    @State private var hasAnimatedIn = false
-    @State private var didRunEntryAnimation = false
+    /// What the editor showed after loading; differs from `currentDraft` only
+    /// once the user has actually changed something.
+    @State private var loadedDraft: DayEditorDraft?
+    @State private var showDiscardConfirm = false
     @State private var showDeleteConfirm = false
     @State private var isBreakEditorVisible = false
     @State private var categoryFeedbackTrigger = 0
@@ -149,11 +158,14 @@ struct DayEditorView: View {
             .dayEditorSheetSurface()
             .presentationDetents(Self.editorDetents)
             .presentationDragIndicator(.visible)
+            .modifier(DiscardDraftGuard(hasChanges: hasDraftChanges))
             .sensoryFeedback(.selection, trigger: categoryFeedbackTrigger)
             .sensoryFeedback(.selection, trigger: shortcutFeedbackTrigger)
             .sensoryFeedback(.success, trigger: saveFeedbackTrigger)
             .sensoryFeedback(.warning, trigger: deleteFeedbackTrigger)
-            .sheet(isPresented: $isDateEditorVisible) {
+            .sheet(isPresented: $isDateEditorVisible, onDismiss: {
+                showDateConflict = conflictingDay != nil
+            }) {
                 ShiftDatePickerSheet(selection: selectedDayBinding, accent: categoryAccent)
             }
             .sheet(isPresented: isEditingShortcutBinding) {
@@ -167,9 +179,6 @@ struct DayEditorView: View {
                 dayEditorHeader
                 dayEditorScrollContent
             }
-            .opacity(hasAnimatedIn ? 1 : 0)
-            .offset(y: hasAnimatedIn ? 0 : 14)
-            .animation(.spring(response: 0.34, dampingFraction: 0.9), value: hasAnimatedIn)
             .navigationTitle(dayEditorTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -197,6 +206,17 @@ struct DayEditorView: View {
         } message: {
             Text("Dieser Tag wird dauerhaft entfernt.")
         }
+        .alert("Eingaben verwerfen?", isPresented: $showDateConflict, presenting: conflictingDay) { day in
+            Button("Eintrag laden", role: .destructive) {
+                conflictingDay = nil
+                selectedDate = day
+            }
+            Button("Weiter bearbeiten", role: .cancel) {
+                conflictingDay = nil
+            }
+        } message: { day in
+            Text("Für den \(PayScopeFormatters.day.string(from: day)) gibt es bereits einen Eintrag. Wenn du ihn lädst, gehen deine aktuellen Eingaben verloren.")
+        }
     }
 
     private var dayEditorScrollContent: some View {
@@ -204,10 +224,10 @@ struct DayEditorView: View {
 
         return ScrollView {
             VStack(spacing: 16) {
-                shiftEditorContent
                 if selectedType == .work {
                     shortcutPanel
                 }
+                shiftEditorContent
             }
             .padding(.horizontal, geometry.edgePadding)
             .padding(.top, geometry.edgePadding)
@@ -219,11 +239,25 @@ struct DayEditorView: View {
     private var dayEditorToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Button {
-                dismiss()
+                if hasDraftChanges {
+                    showDiscardConfirm = true
+                } else {
+                    dismiss()
+                }
             } label: {
                 Image(systemName: "xmark")
             }
             .accessibilityLabel("Schließen")
+            .confirmationDialog(
+                "Änderungen verwerfen?",
+                isPresented: $showDiscardConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Änderungen verwerfen", role: .destructive) {
+                    dismiss()
+                }
+                Button("Weiter bearbeiten", role: .cancel) { }
+            }
         }
 
         ToolbarItem(placement: .topBarTrailing) {
@@ -257,15 +291,7 @@ struct DayEditorView: View {
         } else if previewEntry == nil {
             Task { await load(for: selectedDate) }
         }
-        if didRunEntryAnimation {
-            hasAnimatedIn = true
-        } else {
-            hasAnimatedIn = false
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.9)) {
-                hasAnimatedIn = true
-            }
-            didRunEntryAnimation = true
-        }
+        loadedDraft = currentDraft
     }
 
     private func applySeededData() {
@@ -274,13 +300,62 @@ struct DayEditorView: View {
         if !seededHolidayDays.isEmpty {
             holidayDays = seededHolidayDays
         }
-        rebuildEntryCaches()
+        mergeLookbackHistoryFromLocalStore(for: selectedDate)
         applyLoadedEntries(allEntriesEffective, for: selectedDate)
     }
 
+    /// Seeded entries only cover the calendar's visible window. A credited
+    /// day needs the full 13-week history of its weekday, so merge the
+    /// missing reference days from the local store.
+    private func mergeLookbackHistoryFromLocalStore(for day: Date) {
+        let dayStart = day.startOfDayLocal()
+        let interval = DateInterval(
+            start: dayStart.addingDays(-CreditedSnapshotRefresher.historyDays(for: settings)),
+            end: dayStart.addingDays(1)
+        )
+        let knownDays = Set((localEntries + allEntries).map { dayKey($0.date) })
+        let history = localStore.loadAll(in: interval)
+            .filter { $0.isRealTrackedDay && !knownDays.contains(dayKey($0.date)) }
+        localEntries.append(contentsOf: history)
+        rebuildEntryCaches()
+    }
+
+    /// Keeps the current input when it moves to an empty day and asks before an
+    /// existing entry would replace it.
+    private func requestDateChange(to newValue: Date) {
+        let day = newValue.startOfDayLocal()
+        guard !day.isSameLocalDay(as: selectedDate) else { return }
+        if hasDraftChanges {
+            guard !hasStoredEntry(on: day) else {
+                conflictingDay = day
+                return
+            }
+            carriedDraftDay = day
+        }
+        selectedDate = day
+    }
+
+    private func hasStoredEntry(on day: Date) -> Bool {
+        if allEntriesEffective.contains(where: { $0.date.isSameLocalDay(as: day) }) { return true }
+        // Seeded entries only cover the calendar's visible window.
+        let interval = DateInterval(start: day, end: day.addingDays(1))
+        return localStore.loadAll(in: interval).contains { $0.isRealTrackedDay && $0.date.isSameLocalDay(as: day) }
+    }
+
+    private func isCarryingDraft(on day: Date) -> Bool {
+        carriedDraftDay?.isSameLocalDay(as: day) == true
+    }
+
     private func handleSelectedDateChange(_ newValue: Date) {
-        hasUnsavedUserChanges = false
-        applyLoadedEntries(allEntriesEffective, for: newValue)
+        let carriesDraft = isCarryingDraft(on: newValue)
+        if !carriesDraft { carriedDraftDay = nil }
+        hasUnsavedUserChanges = carriesDraft
+        if usesSeededContext {
+            mergeLookbackHistoryFromLocalStore(for: newValue)
+        }
+        if !carriesDraft {
+            applyLoadedEntries(allEntriesEffective, for: newValue)
+        }
         if usesSeededContext { return }
         Task { await load(for: newValue) }
     }
@@ -356,7 +431,7 @@ struct DayEditorView: View {
         return VStack(alignment: .leading, spacing: 13) {
             HStack(alignment: .center, spacing: 12) {
                 Text(dayNumberLabel)
-                    .font(.system(size: 46, weight: .bold, design: .rounded))
+                    .payScopeFont(size: 46, weight: .bold, relativeTo: .largeTitle)
                     .monospacedDigit()
                     .foregroundStyle(categoryAccent)
                     .lineLimit(1)
@@ -369,7 +444,7 @@ struct DayEditorView: View {
                         .font(.headline.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.76)
-                        .payScopeTextTransition(value: weekdayLabel)
+                        .payScopeTextTransition(value: selectedType)
                     }.foregroundStyle(categoryAccent)
 
 
@@ -378,7 +453,7 @@ struct DayEditorView: View {
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .minimumScaleFactor(0.76)
-                            .payScopeTextTransition(value: selectedType)
+                            .payScopeTextTransition(value: monthYearLabel)
 
                                             
                 }
@@ -439,7 +514,7 @@ struct DayEditorView: View {
                     }
                     .frame(width: segmentWidth, height: 42)
                     .offset(x: 4 + CGFloat(selectedIndex) * segmentWidth)
-                    .animation(.spring(response: 0.25, dampingFraction: 0.85), value: selectedType)
+                    .animation(reduceMotion ? nil : PayScopeMotion.quick, value: selectedType)
                     .allowsHitTesting(false)
 
                 HStack(spacing: 0) {
@@ -448,7 +523,7 @@ struct DayEditorView: View {
                             selectCategory(type)
                         } label: {
                             Image(systemName: type.icon)
-                                .font(.subheadline.weight(.bold))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(categoryAccent.opacity(type == selectedType ? 1 : 0.55))
                                 .frame(maxWidth: .infinity)
                                 .frame(height: 42)
@@ -508,7 +583,11 @@ struct DayEditorView: View {
                     minute: $startMinute,
                     hasValue: $hasStartMinute,
                     stackAlignment: .leading,
-                    frameAlignment: .leading
+                    frameAlignment: .leading,
+                    onComplete: {
+                        // Correcting only the start must not pull focus away.
+                        if !hasEndMinute { endTimeFocusRequest += 1 }
+                    }
                 )
 
                 VStack(spacing: 5) {
@@ -521,7 +600,7 @@ struct DayEditorView: View {
                             .payScopeNumericTransition(value: workDurationBadgeLabel)
 
                     Image(systemName: "arrow.right")
-                        .font(.caption.weight(.bold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
@@ -532,7 +611,8 @@ struct DayEditorView: View {
                     minute: $endMinute,
                     hasValue: $hasEndMinute,
                     stackAlignment: .trailing,
-                    frameAlignment: .trailing
+                    frameAlignment: .trailing,
+                    focusRequest: endTimeFocusRequest
                 )
             }
 
@@ -552,7 +632,9 @@ struct DayEditorView: View {
         minute: Binding<Int>,
         hasValue: Binding<Bool>,
         stackAlignment: HorizontalAlignment,
-        frameAlignment: Alignment
+        frameAlignment: Alignment,
+        focusRequest: Int = 0,
+        onComplete: @escaping () -> Void = {}
     ) -> some View {
         VStack(alignment: stackAlignment, spacing: 7) {
             Text(title)
@@ -562,7 +644,9 @@ struct DayEditorView: View {
                 minuteOfDay: minute,
                 hasValue: hasValue,
                 accent: categoryAccent,
-                isProminent: true
+                isProminent: true,
+                focusRequest: focusRequest,
+                onComplete: onComplete
             )
         }
         .frame(maxWidth: .infinity, alignment: frameAlignment)
@@ -572,7 +656,7 @@ struct DayEditorView: View {
         VStack(spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "cup.and.saucer.fill")
-                    .font(.caption.weight(.bold))
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(categoryAccent)
 
                 Text("\(breakMinutes) min")
@@ -596,7 +680,7 @@ struct DayEditorView: View {
 
             if isBreakEditorVisible {
                 breakAdjustmentControls
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(PayScopeMotion.reveal(reduceMotion: reduceMotion))
             }
         }
         .padding(.horizontal, 12)
@@ -637,7 +721,7 @@ struct DayEditorView: View {
             manualBreakOverrideMinutes = nil
         }
         .buttonStyle(.plain)
-        .font(.caption.weight(.bold))
+        .font(.caption.weight(.semibold))
         .frame(maxWidth: .infinity)
         .frame(height: 34)
         .dayEditorControl(accent: categoryAccent, cornerRadius: 11, tintOpacity: 0.055)
@@ -745,7 +829,7 @@ struct DayEditorView: View {
 
     private func durationDisplayPill(_ value: String) -> some View {
         Text(value)
-            .font(.system(size: 28, weight: .semibold, design: .rounded))
+            .payScopeFont(size: 28, weight: .semibold, relativeTo: .title)
             .monospacedDigit()
             .lineLimit(1)
             .minimumScaleFactor(0.76)
@@ -850,11 +934,28 @@ struct DayEditorView: View {
         if selectedType == .holiday, settings.effectiveHolidayCreditingMode == .fixedValue {
             return "Dieser Feiertag nutzt den festen Wert aus den Einstellungen."
         }
-        return "Dieser Typ wird automatisch mit der 13-Wochen-Regel berechnet."
+        return "Dieser Typ wird automatisch mit der \(settings.vacationLookbackCount)-Wochen-Regel berechnet."
     }
 
     private var usesManualDurationInput: Bool {
         selectedType == .manual
+    }
+
+    private var currentDraft: DayEditorDraft {
+        DayEditorDraft(
+            type: selectedType,
+            // Only fields that matter for the type: loading also clears the others.
+            startMinute: selectedType == .work && hasStartMinute ? startMinute : nil,
+            endMinute: selectedType == .work && hasEndMinute ? endMinute : nil,
+            breakOverrideMinutes: selectedType == .work ? manualBreakOverrideMinutes : nil,
+            manualWorkedSeconds: usesManualDurationInput ? manualWorkedSeconds : 0,
+            creditedOverrideSeconds: isCreditedType ? creditedOverrideSeconds : nil
+        )
+    }
+
+    private var hasDraftChanges: Bool {
+        guard let loadedDraft else { return false }
+        return loadedDraft != currentDraft
     }
 
     private var hasLocalDraftData: Bool {
@@ -964,7 +1065,7 @@ struct DayEditorView: View {
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
             Text(value)
-                .font(.caption.weight(.bold))
+                .font(.caption.weight(.semibold))
                 .payScopeNumericTransition(value: value)
         }
         .padding(.horizontal, 10)
@@ -994,7 +1095,7 @@ struct DayEditorView: View {
     private var selectedDayBinding: Binding<Date> {
         Binding(
             get: { selectedDate },
-            set: { selectedDate = $0.startOfDayLocal() }
+            set: { requestDateChange(to: $0) }
         )
     }
 
@@ -1020,6 +1121,7 @@ struct DayEditorView: View {
         defer {
             isApplyingLoad = false
             hasUnsavedUserChanges = false
+            loadedDraft = currentDraft
         }
 
         if let existing = entries.first(where: { $0.date.isSameLocalDay(as: dayDate) }) {
@@ -1160,7 +1262,9 @@ struct DayEditorView: View {
         rebuildEntryCaches()
 
         // Use local entries to populate UI initially
-        applyLoadedEntries(allEntriesEffective, for: dayDate)
+        if !isCarryingDraft(on: dayDate) {
+            applyLoadedEntries(allEntriesEffective, for: dayDate)
+        }
 
         // Then fetch from cloud and reconcile
         do {
@@ -1183,7 +1287,7 @@ struct DayEditorView: View {
                 year: year
             )) ?? []
             reconcileLocalWithCloud(for: dayDate)
-            if selectedDate.isSameLocalDay(as: dayDate), !hasUnsavedUserChanges {
+            if selectedDate.isSameLocalDay(as: dayDate), !hasUnsavedUserChanges, !isCarryingDraft(on: dayDate) {
                 applyLoadedEntries(allEntriesEffective, for: dayDate)
             }
         } catch {
@@ -1365,57 +1469,18 @@ struct DayEditorView: View {
     }
 
     private func refreshFollowingAutoCreditedEntries(changedFrom changedDate: Date) {
-        let candidates = allEntriesEffective
-            .filter {
-                $0.date > changedDate &&
-                ($0.type == .vacation || $0.type == .holiday || $0.type == .sick) &&
-                isAutoManagedCreditedEntry($0)
-            }
-            .sorted { $0.date < $1.date }
-
-        for day in candidates {
-            let seconds = resolvedCreditedSeconds(for: day)
-            applyAutoCreditedSegment(for: day, seconds: seconds)
+        // Recalculate from the full local history, not only the entries this
+        // editor was seeded with, so every 13-week reference is available.
+        let refreshed = CreditedSnapshotRefresher.refreshFollowingEntries(
+            changedFrom: changedDate,
+            settings: settings,
+            store: localStore,
+            cloudKitService: cloudKitService,
+            service: service
+        )
+        for day in refreshed {
             replaceCachedEntry(day)
-            localStore.save(day)
-            Task {
-                do {
-                    try await cloudKitService.saveDayEntry(day)
-                    localStore.save(day)
-                } catch {
-                    #if DEBUG
-                    print("CloudKit credited refresh failed, persisted locally as fallback: \(error)")
-                    #endif
-                }
-            }
         }
-    }
-
-    private func isAutoManagedCreditedEntry(_ day: DayEntry) -> Bool {
-        guard day.creditedOverrideSeconds == nil else { return false }
-        guard usesAutoCreditedLookback(for: day.type) else { return false }
-        return day.shiftStart == nil && day.shiftEnd == nil
-    }
-
-    private func usesAutoCreditedLookback(for type: DayType) -> Bool {
-        switch type {
-        case .vacation:
-            return settings.effectiveVacationCreditingMode == .lookback13Weeks
-        case .holiday:
-            return settings.effectiveHolidayCreditingMode == .lookback13Weeks
-        case .sick:
-            return true
-        case .work, .manual:
-            return false
-        }
-    }
-
-    private func applyAutoCreditedSegment(for day: DayEntry, seconds: Int) {
-        day.updatedAt = Date()
-        day.manualWorkedSeconds = max(0, seconds)
-        day.shiftStart = nil
-        day.shiftEnd = nil
-        day.breakSeconds = 0
     }
 
     private func replaceCachedEntry(_ entry: DayEntry) {
@@ -1435,25 +1500,6 @@ struct DayEditorView: View {
     private func creditedBaselineSeconds() -> Int {
         let probe = DayEntry(date: selectedDate.localCivilDayAtUTCMidnight(), type: selectedType)
         let result = service.dayComputation(for: probe, entriesByDate: entryCache.entriesByDate, settings: settings)
-        switch result {
-        case let .ok(valueSeconds, _), let .warning(valueSeconds, _, _):
-            return valueSeconds
-        case .error:
-            return 0
-        }
-    }
-
-    private func resolvedCreditedSeconds(for day: DayEntry) -> Int {
-        if let override = day.creditedOverrideSeconds {
-            return max(0, override)
-        }
-        // This path is only used after an earlier reference day changed. Bypass
-        // the saved snapshot so a fresh value can replace it deliberately.
-        let result = service.creditedResult(
-            for: day,
-            entriesByDate: entryCache.entriesByDate,
-            settings: settings
-        )
         switch result {
         case let .ok(valueSeconds, _), let .warning(valueSeconds, _, _):
             return valueSeconds
@@ -1554,7 +1600,7 @@ struct DayEditorView: View {
             return
         }
 
-        withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
+        withAnimation(PayScopeMotion.quick(reduceMotion: reduceMotion)) {
             startMinute = clamped.startMinute
             endMinute = clamped.endClockMinute
             hasStartMinute = true
@@ -1785,7 +1831,7 @@ struct DayEditorView: View {
     }
 
     private func openBreakEditor() {
-        withAnimation(.snappy(duration: 0.18)) {
+        withAnimation(PayScopeMotion.quick(reduceMotion: reduceMotion)) {
             isBreakEditorVisible.toggle()
         }
     }
@@ -1803,7 +1849,7 @@ struct DayEditorView: View {
             adjustBreak(by: delta)
         }
         .buttonStyle(.plain)
-        .font(.caption.weight(.bold))
+        .font(.caption.weight(.semibold))
         .frame(maxWidth: .infinity)
         .frame(height: 34)
         .dayEditorControl(accent: categoryAccent, cornerRadius: 11, tintOpacity: 0.055)
@@ -2315,7 +2361,7 @@ private struct MultiSegmentTimelinePreview: View {
                         .overlay {
                             if segment.isNextDay, segmentWidth >= 28 {
                                 Text("+1")
-                                    .font(.caption2.weight(.black))
+                                    .font(.caption2.weight(.semibold))
                                     .monospacedDigit()
                                     .foregroundStyle(accent)
                                     .padding(.horizontal, 5)
@@ -2462,6 +2508,10 @@ private struct HHMMMinuteInput: View {
     private var hasValue: Binding<Bool>?
     let accent: Color
     let isProminent: Bool
+    /// Increasing this moves the keyboard to the hour field.
+    private var focusRequest = 0
+    /// Called once the user has typed the last digit.
+    private var onComplete: () -> Void = {}
 
     @State private var hourText = ""
     @State private var minuteText = ""
@@ -2479,7 +2529,16 @@ private struct HHMMMinuteInput: View {
         self.isProminent = isProminent
     }
 
-    init(minuteOfDay: Binding<Int>, hasValue: Binding<Bool>, accent: Color, isProminent: Bool = false) {
+    init(
+        minuteOfDay: Binding<Int>,
+        hasValue: Binding<Bool>,
+        accent: Color,
+        isProminent: Bool = false,
+        focusRequest: Int = 0,
+        onComplete: @escaping () -> Void = {}
+    ) {
+        self.focusRequest = focusRequest
+        self.onComplete = onComplete
         self._minuteOfDay = minuteOfDay
         self.hasValue = hasValue
         self.accent = accent
@@ -2500,8 +2559,8 @@ private struct HHMMMinuteInput: View {
                     cornerRadius: isProminent ? 14 : 10,
                     tintOpacity: isProminent ? 0.09 : 0.1
                 )
-                .onChange(of: hourText) { _, newValue in
-                    handleTextChange(newValue, field: .hour)
+                .onChange(of: hourText) { oldValue, newValue in
+                    handleTextChange(from: oldValue, to: newValue, field: .hour)
                 }
 
             Text(":")
@@ -2520,11 +2579,14 @@ private struct HHMMMinuteInput: View {
                     cornerRadius: isProminent ? 14 : 10,
                     tintOpacity: isProminent ? 0.09 : 0.1
                 )
-                .onChange(of: minuteText) { _, newValue in
-                    handleTextChange(newValue, field: .minute)
+                .onChange(of: minuteText) { oldValue, newValue in
+                    handleTextChange(from: oldValue, to: newValue, field: .minute)
                 }
         }
         .onAppear { split() }
+        .onChange(of: focusRequest) { _, _ in
+            focusedField = .hour
+        }
         .onChange(of: minuteOfDay) { _, _ in
             guard focusedField == nil else { return }
             split()
@@ -2539,22 +2601,31 @@ private struct HHMMMinuteInput: View {
         }
     }
 
-    private func handleTextChange(_ newValue: String, field: Field) {
-        let digits = sanitizeDigits(newValue, maxLength: 2)
-        if digits != newValue {
-            switch field {
-            case .hour:
-                hourText = digits
-            case .minute:
-                minuteText = digits
-            }
+    private func handleTextChange(from oldValue: String, to newValue: String, field: Field) {
+        // Only typing is interpreted; values set from outside stay untouched.
+        guard focusedField == field else {
+            commitValueIfReady(changedField: field)
             return
         }
-        commitValueIfReady(changedField: field)
-    }
 
-    private func sanitizeDigits(_ value: String, maxLength: Int) -> String {
-        String(value.filter(\.isNumber).prefix(maxLength))
+        let entry = TimeDigitEntry.resolve(old: oldValue, new: newValue, unit: field == .hour ? .hour : .minute)
+        if entry.text != newValue {
+            switch field {
+            case .hour:
+                hourText = entry.text
+            case .minute:
+                minuteText = entry.text
+            }
+        }
+        // Reads the text just set, so the value is saved before focus moves on.
+        commitValueIfReady(changedField: field)
+        guard entry.isComplete else { return }
+        switch field {
+        case .hour:
+            focusedField = .minute
+        case .minute:
+            onComplete()
+        }
     }
 
     private func setHasValueIfNeeded(_ value: Bool) {
@@ -2656,8 +2727,8 @@ private struct HHMMInputDurationEditor: View {
                     cornerRadius: isProminent ? 14 : 10,
                     tintOpacity: isProminent ? 0.09 : 0.1
                 )
-                .onChange(of: hourText) { _, newValue in
-                    handleTextChange(newValue, field: .hour)
+                .onChange(of: hourText) { oldValue, newValue in
+                    handleTextChange(from: oldValue, to: newValue, field: .hour)
                 }
 
             Text(":")
@@ -2676,8 +2747,8 @@ private struct HHMMInputDurationEditor: View {
                     cornerRadius: isProminent ? 14 : 10,
                     tintOpacity: isProminent ? 0.09 : 0.1
                 )
-                .onChange(of: minuteText) { _, newValue in
-                    handleTextChange(newValue, field: .minute)
+                .onChange(of: minuteText) { oldValue, newValue in
+                    handleTextChange(from: oldValue, to: newValue, field: .minute)
                 }
         }
         .onAppear { split() }
@@ -2695,22 +2766,26 @@ private struct HHMMInputDurationEditor: View {
         }
     }
 
-    private func handleTextChange(_ newValue: String, field: Field) {
-        let digits = sanitizeDigits(newValue, maxLength: 2)
-        if digits != newValue {
-            switch field {
-            case .hour:
-                hourText = digits
-            case .minute:
-                minuteText = digits
-            }
+    private func handleTextChange(from oldValue: String, to newValue: String, field: Field) {
+        // Only typing is interpreted; values set from outside stay untouched.
+        guard focusedField == field else {
+            commitValueIfReady(changedField: field)
             return
         }
-        commitValueIfReady(changedField: field)
-    }
 
-    private func sanitizeDigits(_ value: String, maxLength: Int) -> String {
-        String(value.filter(\.isNumber).prefix(maxLength))
+        let entry = TimeDigitEntry.resolve(old: oldValue, new: newValue, unit: field == .hour ? .hour : .minute)
+        if entry.text != newValue {
+            switch field {
+            case .hour:
+                hourText = entry.text
+            case .minute:
+                minuteText = entry.text
+            }
+        }
+        // Reads the text just set, so the value is saved before focus moves on.
+        commitValueIfReady(changedField: field)
+        guard entry.isComplete else { return }
+        if field == .hour { focusedField = .minute }
     }
 
     private func commitValueIfReady(changedField: Field) {
@@ -2759,4 +2834,31 @@ private struct HHMMInputDurationEditor: View {
     let today = Date().startOfDayLocal()
     let settings = Settings()
     return DayEditorView(date: today, settings: settings, onDaySaved: nil)
+}
+
+private struct DayEditorDraft: Equatable {
+    let type: DayType
+    let startMinute: Int?
+    let endMinute: Int?
+    let breakOverrideMinutes: Int?
+    let manualWorkedSeconds: Int
+    let creditedOverrideSeconds: Int?
+}
+
+/// Protects unsaved edits from an accidental swipe. iOS 27 asks right on the
+/// swipe; earlier versions keep the sheet open and ask via the close button.
+private struct DiscardDraftGuard: ViewModifier {
+    let hasChanges: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 27.0, *) {
+            content.dismissalConfirmationDialog("Änderungen verwerfen?", shouldPresent: hasChanges) {
+                Button("Änderungen verwerfen", role: .destructive) { }
+                Button("Weiter bearbeiten", role: .cancel) { }
+            }
+        } else {
+            content.interactiveDismissDisabled(hasChanges)
+        }
+    }
 }

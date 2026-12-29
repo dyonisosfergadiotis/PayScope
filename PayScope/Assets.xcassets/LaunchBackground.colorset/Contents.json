@@ -6,8 +6,8 @@
         "components" : {
           "alpha" : "1.000",
           "blue" : "1.000",
-          "green" : "0.976",
-          "red" : "0.949"
+          "green" : "0.995",
+          "red" : "0.992"
         }
       },
       "idiom" : "universal"
@@ -24,8 +24,8 @@
         "components" : {
           "alpha" : "1.000",
           "blue" : "0.095",
-          "green" : "0.055",
-          "red" : "0.035"
+          "green" : "0.078",
+          "red" : "0.075"
         }
       },
       "idiom" : "universal"

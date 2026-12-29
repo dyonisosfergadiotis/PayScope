@@ -348,6 +348,9 @@ final class DayEntry {
         if let shiftStart, let shiftEnd, shiftEnd > shiftStart {
             return false
         }
+        if segments.contains(where: { $0.end > $0.start }) {
+            return false
+        }
         return true
     }
 
@@ -883,7 +886,7 @@ final class NetWageMonthConfig {
     }
 }
 
-struct TipEntry: Identifiable, Codable, Equatable, Sendable {
+nonisolated struct TipEntry: Identifiable, Codable, Equatable, Sendable {
     var id: String
     var date: Date
     var amountCents: Int

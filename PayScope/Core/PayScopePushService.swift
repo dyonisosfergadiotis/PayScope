@@ -5,6 +5,7 @@ import DeviceCheck
 import CryptoKit
 import UIKit
 import UserNotifications
+import WidgetKit
 
 @MainActor
 final class PayScopePushService: ObservableObject {
@@ -191,6 +192,9 @@ final class PayScopePushService: ObservableObject {
             "shifts": enabled ? shifts : []]
         if let token = defaults.string(forKey: "push.token") { plan["token"] = token }
         if let token = defaults.string(forKey: "push.startToken") { plan["startToken"] = token }
+        // The extension stores its token as soon as a widget is placed; ask WidgetKit otherwise.
+        let currentWidgetToken = await WidgetCenter.shared.currentPushInfo?.token.hex
+        if let token = currentWidgetToken ?? PayScopeWidgetStore.pushToken { plan["widgetToken"] = token }
         let activities = Activity<PayScope_WidgetsAttributes>.activities.filter {
             $0.activityState == .active || $0.activityState == .stale
         }
@@ -248,7 +252,9 @@ final class PayScopePushAppDelegate: NSObject, UIApplicationDelegate {
         guard PayScopeChangeSync.recognizes(userInfo) else { completionHandler(.noData); return }
         Task { @MainActor in
             await CloudKitService.shared.applyRemoteDeletion(userInfo)
-            let success = await PayScopeChangeSync.shared.requestReload()
+            let success = PayScopeChangeSync.shared.hasReloadConsumer
+                ? await PayScopeChangeSync.shared.requestReload()
+                : await PayScopeIntentActionService.refreshWidgetsFromCloud()
             completionHandler(success ? .newData : .failed)
         }
     }

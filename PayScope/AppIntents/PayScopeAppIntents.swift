@@ -471,6 +471,15 @@ enum PayScopeIntentActionService {
             #endif
         }
 
+        if let settings {
+            CreditedSnapshotRefresher.refreshFollowingEntries(
+                changedFrom: entry.date,
+                settings: settings,
+                store: localDayStore,
+                cloudKitService: cloudKitService
+            )
+        }
+
         await refreshSurfaces(settings: settings, now: now)
     }
 
@@ -478,10 +487,35 @@ enum PayScopeIntentActionService {
         WidgetCenter.shared.reloadAllTimelines()
 
         guard let settings else { return }
-        let dayStart = now.startOfDayLocal()
-        let interval = DateInterval(start: dayStart.addingDays(-2), end: dayStart.addingDays(35))
-        let entries = localDayStore.loadAll(in: interval).filter(\.isRealTrackedDay)
+        let entries = localDayStore.loadAll(in: scheduleInterval(around: now)).filter(\.isRealTrackedDay)
         await PayScopeLiveActivityManager.syncAtAppLaunch(settings: settings, entries: entries, now: now)
+    }
+
+    /// Covers the whole running week, which the pay widget sums up.
+    private static func scheduleInterval(around now: Date) -> DateInterval {
+        let dayStart = now.startOfDayLocal()
+        return DateInterval(start: dayStart.addingDays(-8), end: dayStart.addingDays(35))
+    }
+
+    /// Brings the widgets up to date after a silent CloudKit push that launched the
+    /// app in the background, where no view exists to run the regular reload.
+    static func refreshWidgetsFromCloud(now: Date = .now) async -> Bool {
+        guard let settings = loadSettings() else { return false }
+        let interval = scheduleInterval(around: now)
+        var succeeded = true
+        do {
+            let cloudEntries = try await cloudKitService.fetchDayEntries(in: interval).filter { entry in
+                guard let deletedAt = localDayStore.deletionTimestamp(on: entry.date) else { return true }
+                return deletedAt < entry.updatedAt
+            }
+            localDayStore.upsertMany(cloudEntries, notify: false)
+        } catch {
+            // Local changes, such as an applied deletion, still have to reach the widgets.
+            succeeded = false
+        }
+        let entries = localDayStore.loadAll(in: interval).filter(\.isRealTrackedDay)
+        PayScopeLiveActivityManager.syncWidgets(settings: settings, entries: entries)
+        return succeeded
     }
 
     private static func nearbyEntries(around date: Date) -> [DayEntry] {
