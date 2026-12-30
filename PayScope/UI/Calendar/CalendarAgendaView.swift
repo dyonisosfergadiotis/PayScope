@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// The month as a vertical list, grouped by week.
-struct CalendarAgendaView<DayPopover: View>: View {
+struct CalendarAgendaView<DayMenu: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     let month: Date
@@ -12,8 +12,7 @@ struct CalendarAgendaView<DayPopover: View>: View {
     let now: Date
     let bottomInset: CGFloat
     let onSelectDay: (Date) -> Void
-    let popoverBinding: (Date) -> Binding<Bool>
-    @ViewBuilder let dayPopover: (CalendarDayModel) -> DayPopover
+    @ViewBuilder let dayMenu: (CalendarDayModel) -> DayMenu
 
     @State private var expanded: Set<Date> = []
 
@@ -55,13 +54,13 @@ struct CalendarAgendaView<DayPopover: View>: View {
     private func header(_ week: CalendarWeekModel) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(week.title)
-                .payScopeFont(size: 17, weight: .heavy, relativeTo: .headline)
+                .payScopeText(17, .semibold, relativeTo: .headline)
             Text(week.rangeText(monthFormat: .abbreviated))
-                .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
+                .payScopeText(13, .semibold, relativeTo: .footnote)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 8)
             Text(CalendarText.hours(week.totals.seconds) + " h")
-                .payScopeFont(size: 14, weight: .heavy, relativeTo: .subheadline)
+                .payScopeText(14, .semibold, relativeTo: .subheadline)
                 .monospacedDigit()
         }
         .lineLimit(1)
@@ -98,10 +97,9 @@ struct CalendarAgendaView<DayPopover: View>: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(row.isMerged ? "\(row.first.type?.label ?? ""), \(row.days.count) Tage ab \(row.first.accessibilityText)" : row.first.accessibilityText)
-        .accessibilityHint(row.isMerged ? "Einzelne Tage anzeigen" : "")
-        .popover(isPresented: row.isMerged ? .constant(false) : popoverBinding(row.first.date)) {
-            dayPopover(row.first)
-                .presentationCompactAdaptation(.popover)
+        .accessibilityHint(row.isMerged ? "Einzelne Tage anzeigen" : "Bearbeiten")
+        .contextMenu {
+            if !row.isMerged { dayMenu(row.first) }
         }
     }
 
@@ -123,9 +121,9 @@ struct CalendarAgendaView<DayPopover: View>: View {
 
         return layout {
             Text(weekdays)
-                .payScopeFont(size: 12, weight: .bold, relativeTo: .caption)
+                .payScopeText(12, .semibold, relativeTo: .caption)
             Text(number)
-                .payScopeFont(size: row.isMerged ? 16 : hasEntry ? 19 : 14, weight: hasEntry ? .heavy : .semibold, relativeTo: .body)
+                .payScopeText(row.isMerged ? 16 : hasEntry ? 19 : 14, hasEntry ? .semibold : .regular, relativeTo: .body)
         }
         .monospacedDigit()
         .lineLimit(1)
@@ -136,14 +134,14 @@ struct CalendarAgendaView<DayPopover: View>: View {
     private func freeLine(_ row: CalendarAgendaRow) -> some View {
         HStack(spacing: 10) {
             Text(row.first.isHoliday ? "Feiertag" : "frei")
-                .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
+                .payScopeText(13, .semibold, relativeTo: .footnote)
                 .foregroundStyle(row.first.isHoliday ? palette.tone(for: .holiday).text : .secondary)
             Rectangle()
                 .fill(palette.stroke)
                 .frame(height: 1)
             if row.first.tipCents > 0 {
                 Text("\(CalendarText.euro(row.first.tipCents)) Trinkgeld")
-                    .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
+                    .payScopeText(13, .semibold, relativeTo: .footnote)
                     .foregroundStyle(.secondary)
             }
         }
@@ -159,9 +157,9 @@ struct CalendarAgendaView<DayPopover: View>: View {
         return HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title(day))
-                    .payScopeFont(size: 17, weight: .heavy, relativeTo: .body)
+                    .payScopeText(17, .semibold, relativeTo: .body)
                 Text(subtitle(row))
-                    .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
+                    .payScopeText(13, .semibold, relativeTo: .footnote)
                     .opacity(isFilled ? 1 : 0.72)
             }
             Spacer(minLength: 4)
@@ -175,11 +173,11 @@ struct CalendarAgendaView<DayPopover: View>: View {
                         .foregroundStyle(isFilled ? tone.onFill : tone.text)
                     Text(CalendarText.hours(seconds) + " h")
                 }
-                .payScopeFont(size: 16, weight: .heavy, relativeTo: .body)
+                .payScopeText(16, .semibold, relativeTo: .body)
                 Text(showsTipsOnly
                      ? (row.totals.tipCents > 0 ? "\(CalendarText.euro(row.totals.tipCents)) Trinkgeld" : "ohne Trinkgeld")
                      : CalendarText.euro(row.totals.totalCents))
-                    .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
+                    .payScopeText(13, .semibold, relativeTo: .footnote)
                     .opacity(isFilled ? 1 : 0.72)
             }
         }

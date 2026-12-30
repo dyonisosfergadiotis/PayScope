@@ -46,12 +46,12 @@ struct SettingsTabView: View {
                     classicForm
                 } else {
                     SettingsOverviewView(settings: $settings)
-                        .payScopeBackground(accent: settings.themeAccent.color)
                 }
             }
             .navigationTitle("Einstellungen")
             .navigationDestination(for: SettingsRoute.self) { route in
                 settingsDestination(for: route)
+                    .navigationBarTitleDisplayMode(PayScopeEdition.isClassic ? .automatic : .inline)
             }
             .sensoryFeedback(.warning, trigger: resetWarningFeedbackTrigger)
             .confirmationDialog(
@@ -1084,7 +1084,7 @@ private struct AppearanceSettingsView: View {
                                 .font(.system(size: 19, weight: .semibold))
                                 .foregroundStyle(categoryTint(for: type))
                                 .frame(width: 44, height: 44)
-                                .payScopeGlassControl(
+                                .settingsControl(
                                     accent: categoryTint(for: type),
                                     cornerRadius: 14,
                                     tintOpacity: 0.105,
@@ -2118,7 +2118,7 @@ private struct MonthExportPreviewSheet: View {
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                     .foregroundStyle(preview.shareItems.isEmpty ? Color.secondary : accent)
-                    .payScopeGlassControl(
+                    .settingsControl(
                         accent: preview.shareItems.isEmpty ? Color.secondary : accent,
                         cornerRadius: 15,
                         tintOpacity: preview.shareItems.isEmpty ? 0.035 : 0.115,
@@ -2158,6 +2158,24 @@ private struct PDFPreviewView: UIViewRepresentable {
     }
 }
 
+private extension View {
+    /// Solid fill; PayScope Classic keeps the glass of 1.6.2.
+    @ViewBuilder
+    func settingsControl(
+        accent: Color,
+        cornerRadius: CGFloat,
+        tintOpacity: Double,
+        isInteractive: Bool = true,
+        isSelected: Bool = false
+    ) -> some View {
+        if PayScopeEdition.isClassic {
+            payScopeGlassControl(accent: accent, cornerRadius: cornerRadius, tintOpacity: tintOpacity, isInteractive: isInteractive)
+        } else {
+            background(isSelected ? accent.opacity(0.14) : Color.payScopeField, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+    }
+}
+
 private struct ExportFormatButton: View {
     let title: String
     let systemImage: String
@@ -2167,7 +2185,7 @@ private struct ExportFormatButton: View {
 
     var body: some View {
         Button(action: action) {
-            let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+            let shape = RoundedRectangle(cornerRadius: PayScopeEdition.isClassic ? 14 : 18, style: .continuous)
             let controlAccent = isDisabled ? Color.secondary : accent
 
             VStack(spacing: 6) {
@@ -2184,9 +2202,9 @@ private struct ExportFormatButton: View {
             }
             .frame(maxWidth: .infinity, minHeight: 78)
             .padding(.vertical, 8)
-            .payScopeGlassControl(
+            .settingsControl(
                 accent: controlAccent,
-                cornerRadius: 14,
+                cornerRadius: PayScopeEdition.isClassic ? 14 : 18,
                 tintOpacity: isDisabled ? 0.035 : 0.095,
                 isInteractive: !isDisabled
             )
@@ -2216,16 +2234,18 @@ private struct ExportOptionToggleButton: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
             }
-            .frame(maxWidth: .infinity, minHeight: 34)
+            .frame(maxWidth: .infinity, minHeight: PayScopeEdition.isClassic ? 34 : 44)
             .foregroundStyle(isOn ? accent : Color.secondary)
-            .payScopeGlassControl(
+            .settingsControl(
                 accent: accent,
-                cornerRadius: 17,
-                tintOpacity: isOn ? 0.105 : 0.035
+                cornerRadius: PayScopeEdition.isClassic ? 17 : 22,
+                tintOpacity: isOn ? 0.105 : 0.035,
+                isSelected: isOn
             )
-            .contentShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 
@@ -2314,7 +2334,7 @@ private struct ExportSettingsView: View {
                 }
             }
         }
-        .navigationTitle("Export & Import")
+        .navigationTitle(PayScopeEdition.isClassic ? "Export & Import" : "Export und Import")
         .sheet(item: $exportPreview) { preview in
             MonthExportPreviewSheet(preview: preview, accent: settings.themeAccent.color)
         }

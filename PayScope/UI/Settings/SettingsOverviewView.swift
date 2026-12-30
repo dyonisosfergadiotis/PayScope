@@ -4,102 +4,106 @@ import SwiftUI
 /// rows that show what is currently set.
 struct SettingsOverviewView: View {
     @EnvironmentObject private var cloudKitService: CloudKitService
-    @Environment(\.self) private var environmentValues
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @ObservedObject private var appleCalendarSync = AppleCalendarSyncService.shared
     @Binding var settings: Settings
     @AppStorage("push.enabled") private var pushEnabled = false
     @AppStorage("push.reminders") private var reminders = false
 
     var body: some View {
-        let palette = CalendarPalette(settings: settings, environment: environmentValues)
+        let palette = CalendarPalette(settings: settings, colorScheme: colorScheme, contrast: contrast)
 
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                SettingsGroupTitle("Arbeit")
+            VStack(alignment: .leading, spacing: 22) {
                 HStack(spacing: 10) {
-                    payTile(palette)
+                    payTile
                     workweekTile(palette)
                 }
                 .fixedSize(horizontal: false, vertical: true)
-                SettingsCard(palette: palette) {
-                    row("Schichtvorlagen", value: shortcutCount, icon: "square.3.layers.3d", route: .shiftShortcuts, isFirst: true)
-                    row("Berechnungsregeln", value: settings.effectiveCalculateBreaks ? "Pausen aktiv" : "ohne Pausen", icon: "slider.horizontal.3", route: .rules)
-                }
-                .padding(.top, 2)
 
-                SettingsGroupTitle("Kalender")
-                SettingsCard(palette: palette) {
+                SettingsCard {
+                    row("Schichtvorlagen", value: shortcutCount, icon: "square.3.layers.3d", color: .blue, route: .shiftShortcuts, isFirst: true)
+                    row("Berechnungsregeln", value: settings.effectiveCalculateBreaks ? "" : "ohne Pausen", icon: "slider.horizontal.3", color: .gray, route: .rules)
+                }
+
+                SettingsCard("Kalender") {
                     CalendarLayoutPicker(palette: palette)
-                        .padding(6)
-                    row("Monatswert und Trinkgeld", value: monthValueLabel, icon: "eurosign.circle", route: .monthValue)
-                    row("Feiertage", value: holidayRegion, icon: "flag", route: .holidays)
-                    row("Apple Kalender", value: appleCalendarSync.isEnabled ? "Aktiv" : "Aus", icon: "calendar.badge.plus", route: .appleCalendar)
+                        .padding(.vertical, 6)
+                    row("Monatswert und Trinkgeld", value: "", icon: "eurosign", color: .green, route: .monthValue)
+                    row("Feiertage", value: holidayRegion, icon: "flag.fill", color: .orange, route: .holidays)
+                    row("Apple Kalender", value: appleCalendarSync.isEnabled ? "Ein" : "Aus", icon: "calendar", color: .red, route: .appleCalendar)
                 }
 
-                SettingsGroupTitle("App")
-                SettingsCard(palette: palette) {
+                SettingsCard("App") {
                     AccentPicker(settings: $settings)
-                    row("Schichtfarben", value: "", icon: "paintpalette", route: .categoryColors)
-                    row("Mitteilungen und Live", value: isAutomationActive ? "Ein" : "Aus", icon: "bell", route: .notifications)
-                    row("Export und Import", value: "", icon: "square.and.arrow.up", route: .export)
-                    row("Info und Daten", value: AppInfoSnapshot.current.version, icon: "info.circle", route: .infoAndData)
+                    row("Schichtfarben", value: "", icon: "paintpalette.fill", color: .purple, route: .categoryColors)
+                    row("Mitteilungen und Live", value: isAutomationActive ? "Ein" : "Aus", icon: "bell.fill", color: .red, route: .notifications)
+                    row("Export und Import", value: "", icon: "square.and.arrow.up", color: .teal, route: .export)
+                    row("Info und Daten", value: AppInfoSnapshot.current.version, icon: "info", color: .gray, route: .infoAndData)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .animation(PayScopeMotion.standard, value: settings.themeAccent)
+        .background(Color.payScopePage)
     }
 
     // MARK: Tiles
 
-    private func payTile(_ palette: CalendarPalette) -> some View {
-        NavigationLink(value: SettingsRoute.pay) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Vergütung")
-                    .payScopeFont(size: 14, weight: .bold, relativeTo: .subheadline)
-                Spacer(minLength: 14)
-                Text(payValue)
-                    .payScopeFont(size: 27, weight: .heavy, relativeTo: .title)
-                    .minimumScaleFactor(0.6)
-                Text(settings.payMode == .hourly ? "pro Stunde" : "pro Monat")
-                    .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
-            }
-            .settingsTile()
-            .foregroundStyle(palette.accent.onFill)
-            .background(palette.accent.fill, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        }
-        .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.97))
+    private var payTile: some View {
+        tile("Vergütung", value: payValue, detail: settings.payMode == .hourly ? "pro Stunde" : "pro Monat", route: .pay)
     }
 
     private func workweekTile(_ palette: CalendarPalette) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let days = settings.scheduledWorkdaysCount
 
-        return NavigationLink(value: SettingsRoute.workweek) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Arbeitszeit")
-                    .payScopeFont(size: 14, weight: .bold, relativeTo: .subheadline)
-                HStack(spacing: 4) {
-                    ForEach(0..<7, id: \.self) { index in
-                        Capsule()
-                            .fill(index < settings.scheduledWorkdaysCount ? AnyShapeStyle(palette.accent.fill) : AnyShapeStyle(.quaternary))
-                            .frame(height: 7)
-                    }
+        return tile("Arbeitszeit", value: weeklyTarget, detail: days == 1 ? "1 Tag pro Woche" : "\(days) Tage pro Woche", route: .workweek) {
+            HStack(spacing: 4) {
+                ForEach(0..<7, id: \.self) { index in
+                    Capsule()
+                        .fill(index < days ? AnyShapeStyle(palette.accent.fill) : AnyShapeStyle(.quaternary))
+                        .frame(height: 7)
                 }
-                .padding(.top, 10)
-                .accessibilityHidden(true)
-                Spacer(minLength: 14)
-                Text(weeklyTarget)
-                    .payScopeFont(size: 27, weight: .heavy, relativeTo: .title)
-                    .minimumScaleFactor(0.6)
-                Text(settings.scheduledWorkdaysCount == 1 ? "1 Tag pro Woche" : "\(settings.scheduledWorkdaysCount) Tage pro Woche")
-                    .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
-                    .foregroundStyle(.secondary)
             }
-            .settingsTile()
-            .foregroundStyle(.primary)
-            .background(palette.card, in: shape)
-            .overlay(shape.strokeBorder(palette.stroke, lineWidth: 1))
+            .padding(.top, 10)
+            .accessibilityHidden(true)
+        }
+    }
+
+    private func tile(
+        _ title: String,
+        value: String,
+        detail: String,
+        route: SettingsRoute,
+        @ViewBuilder extra: () -> some View = { EmptyView() }
+    ) -> some View {
+        NavigationLink(value: route) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 4) {
+                    Text(title)
+                        .payScopeText(15, .semibold, relativeTo: .subheadline)
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    SettingsChevron()
+                }
+                extra()
+                Spacer(minLength: 14)
+                Text(value)
+                    .payScopeText(28, .bold, relativeTo: .title)
+                    .monospacedDigit()
+                    .minimumScaleFactor(0.6)
+                Text(detail)
+                    .payScopeText(15, relativeTo: .subheadline)
+                    .foregroundStyle(.secondary)
+                    .minimumScaleFactor(0.8)
+            }
+            .lineLimit(1)
+            .foregroundStyle(Color.primary)
+            .padding(16)
+            .frame(maxWidth: .infinity, minHeight: 136, maxHeight: .infinity, alignment: .leading)
+            .background(Color.payScopeCard, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         }
         .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.97))
     }
@@ -108,40 +112,41 @@ struct SettingsOverviewView: View {
         _ title: String,
         value: String,
         icon: String,
+        color: Color,
         route: SettingsRoute,
         isFirst: Bool = false
     ) -> some View {
         NavigationLink(value: route) {
             HStack(spacing: 8) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(settings.themeAccent.color)
-                    .frame(width: 26)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .padding(.trailing, 4)
+                    .accessibilityHidden(true)
                 Text(title)
-                    .payScopeFont(size: 16, weight: .bold, relativeTo: .body)
-                    .foregroundStyle(.primary)
+                    .payScopeText(17)
+                    .foregroundStyle(Color.primary)
                     .minimumScaleFactor(0.85)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(value)
-                    .payScopeFont(size: 14, weight: .semibold, relativeTo: .subheadline)
+                    .payScopeText(17)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .layoutPriority(1)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.tertiary)
+                SettingsChevron()
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 54)
             .contentShape(Rectangle())
             .overlay(alignment: .top) {
                 if !isFirst {
-                    Divider().padding(.leading, 54)
+                    Divider().padding(.leading, 58)
                 }
             }
         }
-        .buttonStyle(PayScopePressButtonStyle(pressedScale: 1, pressedOpacity: 0.55))
+        .buttonStyle(SettingsRowButtonStyle())
     }
 
     // MARK: Values
@@ -165,10 +170,6 @@ struct SettingsOverviewView: View {
         return count == 0 ? "" : "\(count)"
     }
 
-    private var monthValueLabel: String {
-        settings.effectiveCalendarSummaryDisplayMode.label
-    }
-
     private var holidayRegion: String {
         let codes = [settings.holidayCountryCode ?? "DE", settings.holidaySubdivisionCode ?? ""]
         let region = codes.filter { !$0.isEmpty }.joined(separator: "-")
@@ -180,50 +181,52 @@ struct SettingsOverviewView: View {
     }
 }
 
-struct SettingsGroupTitle: View {
-    let title: String
-
-    init(_ title: String) {
-        self.title = title
-    }
-
+private struct SettingsChevron: View {
     var body: some View {
-        Text(title)
-            .payScopeFont(size: 15, weight: .heavy, relativeTo: .subheadline)
-            .padding(.horizontal, 4)
-            .padding(.top, 14)
-            .accessibilityAddTraits(.isHeader)
+        Image(systemName: "chevron.right")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Marks the pressed row like a system list does.
+private struct SettingsRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color.payScopeField : Color.clear)
     }
 }
 
 private struct SettingsCard<Content: View>: View {
-    let palette: CalendarPalette
+    let title: String?
     @ViewBuilder let content: Content
 
+    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
-        VStack(spacing: 0) { content }
-            .background(palette.card, in: shape)
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(palette.stroke, lineWidth: 1).allowsHitTesting(false))
+        VStack(alignment: .leading, spacing: 7) {
+            if let title {
+                Text(title)
+                    .payScopeText(15, .semibold, relativeTo: .subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 16)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            VStack(spacing: 0) { content }
+                .background(Color.payScopeCard)
+                .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        }
     }
 }
 
-private extension View {
-    func settingsTile() -> some View {
-        lineLimit(1)
-            .monospacedDigit()
-            .padding(.horizontal, 16)
-            .padding(.vertical, 15)
-            .frame(maxWidth: .infinity, minHeight: 126, maxHeight: .infinity, alignment: .leading)
-    }
-}
-
-/// Three small previews; the highlight slides to the chosen layout.
+/// Three small previews with a check mark below the chosen layout.
 private struct CalendarLayoutPicker: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(CalendarLayout.storageKey) private var layout = CalendarLayout.month
-    @Namespace private var namespace
     let palette: CalendarPalette
 
     var body: some View {
@@ -237,26 +240,22 @@ private struct CalendarLayoutPicker: View {
                     VStack(spacing: 8) {
                         preview(item)
                             .frame(width: 62, height: 78)
-                            .background(palette.card)
+                            .background(Color.payScopeCard)
                             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                             .overlay(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .strokeBorder(Color.primary.opacity(0.18), lineWidth: 1)
                             )
                         Text(item.label)
-                            .payScopeFont(size: 14, weight: layout == item ? .heavy : .semibold, relativeTo: .subheadline)
-                            .foregroundStyle(layout == item ? palette.accent.text : .primary)
+                            .payScopeText(15, layout == item ? .semibold : .regular, relativeTo: .subheadline)
+                        Image(systemName: layout == item ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 22))
+                            .foregroundStyle(layout == item ? AnyShapeStyle(palette.accent.fill) : AnyShapeStyle(.tertiary))
+                            .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 12)
                     .padding(.bottom, 10)
-                    .background {
-                        if layout == item {
-                            RoundedRectangle(cornerRadius: 19, style: .continuous)
-                                .fill(palette.accent.tint)
-                                .matchedGeometryEffect(id: "selection", in: namespace)
-                        }
-                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(PayScopePressButtonStyle())
@@ -278,11 +277,19 @@ private struct CalendarLayoutPicker: View {
             }
             switch item {
             case .month:
-                for row in 0..<5 {
-                    let y = 8 + Double(row) * 13
-                    bar(7, y, 32, 8, neutral)
-                    bar(42, y, 13, 8, strong)
+                // Day numbers with small capsules, one selected day, its card below.
+                for index in 0..<15 {
+                    let x = 7 + Double(index % 5) * 10
+                    let y = 8 + Double(index / 5) * 15
+                    let size = index == 7 ? 7.0 : 4.0
+                    let dot = CGRect(x: x + 4 - size / 2, y: y + 2 - size / 2, width: size, height: size)
+                    context.fill(Path(ellipseIn: dot), with: .color(index == 7 ? strong : neutral))
+                    if [1, 2, 5, 7, 8, 11, 14].contains(index) {
+                        bar(x, y + 7, 8, 4, soft)
+                    }
                 }
+                bar(7, 54, 48, 16, soft)
+                bar(11, 60, 22, 4, strong)
             case .agenda:
                 for row in 0..<4 {
                     let y = 9 + Double(row) * 16
@@ -307,10 +314,10 @@ private struct AccentPicker: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text("Akzentfarbe")
-                    .payScopeFont(size: 16, weight: .bold, relativeTo: .body)
+                    .payScopeText(17)
                 Spacer()
                 Text(settings.themeAccent.label)
-                    .payScopeFont(size: 14, weight: .semibold, relativeTo: .subheadline)
+                    .payScopeText(17)
                     .foregroundStyle(.secondary)
             }
             .padding(.top, 13)

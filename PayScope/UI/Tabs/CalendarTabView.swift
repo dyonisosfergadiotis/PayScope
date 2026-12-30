@@ -122,8 +122,7 @@ struct CalendarTabView: View {
     @State private var calendarViewMode: CalendarViewMode = .month
     @State private var pagerState = MonthPagerState()
     @AppStorage(CalendarLayout.storageKey) private var storedLayout = CalendarLayout.month
-    @State private var selectedWeekStart: Date?
-    @Environment(\.self) private var environmentValues
+    @State private var daySelection = CalendarDaySelectionState()
 
     private let service = CalculationService()
     private let holidayImporter = HolidayImportService()
@@ -159,13 +158,16 @@ struct CalendarTabView: View {
                 if layout == .classic {
                     classicContent
                 } else {
-                    weekBasedContent
+                    plainContent
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                toolbarItemsCalendarView
+                if layout == .classic {
+                    classicToolbarItems
+                }
             }
+            .toolbarVisibility(layout == .classic ? .automatic : .hidden, for: .navigationBar)
             .background(
                 GeometryReader { proxy in
                     Color.clear.preference(key: CalendarTabToolbarWidthPreferenceKey.self, value: proxy.size.width)
@@ -183,13 +185,11 @@ struct CalendarTabView: View {
             .task(id: calendarDerivedSnapshotKey) {
                 scheduleCalendarDerivedSnapshotRecompute(key: calendarDerivedSnapshotKey)
             }
-            .onChange(of: displayedMonth.startOfMonthLocal()) { _, month in
+            .onChange(of: displayedMonth.startOfMonthLocal()) { _, _ in
                 selectedPopoverDay = nil
-                closeWeekIfOutside(month)
             }
             .onChange(of: storedLayout) { _, _ in
                 selectedPopoverDay = nil
-                selectedWeekStart = nil
             }
             .task {
                 await runInitialLoadingSequence()
@@ -255,7 +255,8 @@ struct CalendarTabView: View {
                     seededComputation: selection.computation,
                     seededEntries: entries,
                     seededHolidayDays: importedHolidays,
-                    usesSeededContext: true
+                    usesSeededContext: true,
+                    payShare: PayScopeEdition.isClassic ? 1 : payoutShare
                 )
             }
             .sheet(item: $selectedTipEditorState) { state in
@@ -363,15 +364,6 @@ struct CalendarTabView: View {
         .padding(.top, 6)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             monthBottomSummaryBar
-        }
-    }
-
-    @ToolbarContentBuilder
-    private var toolbarItemsCalendarView: some ToolbarContent {
-        if layout == .classic {
-            classicToolbarItems
-        } else {
-            weekBasedToolbarItems
         }
     }
 
@@ -1780,17 +1772,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
             attachmentAnchor: .rect(.rect(CGRect(x: 0, y: 0, width: min(width, popoverAnchorWidth), height: height))),
             arrowEdge: popoverArrowEdge
         ) {
-            ShiftViewPopover(
-                date: dayDate,
-                entry: entry,
-                entries: entries,
-                tipCents: tipCents,
-                settings: settings,
-                onEditTip: presentTipEditor,
-                onDeleteTip: { deleteTipsFromCalendar(for: $0) },
-                onEdit: presentDayEditor,
-                onDelete: deleteDayFromPopover
-            )
+            dayPopover(date: dayDate, entry: entry, tipCents: tipCents)
             .presentationCompactAdaptation(.popover)
         }
     }
@@ -1857,17 +1839,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
             attachmentAnchor: .rect(.bounds),
             arrowEdge: popoverArrowEdge
         ) {
-            ShiftViewPopover(
-                date: dayDate,
-                entry: entry,
-                entries: entries,
-                tipCents: tipCents,
-                settings: settings,
-                onEditTip: presentTipEditor,
-                onDeleteTip: { deleteTipsFromCalendar(for: $0) },
-                onEdit: presentDayEditor,
-                onDelete: deleteDayFromPopover
-            )
+            dayPopover(date: dayDate, entry: entry, tipCents: tipCents)
             .presentationCompactAdaptation(.popover)
         }
     }
@@ -2238,17 +2210,7 @@ private func monthMoneySummaryPopover(summary: TotalsSummary) -> some View {
             attachmentAnchor: .rect(.bounds),
             arrowEdge: popoverArrowEdge
         ) {
-            ShiftViewPopover(
-                date: dayDate,
-                entry: visibleEntry,
-                entries: entries,
-                tipCents: visibleTipCents,
-                settings: settings,
-                onEditTip: presentTipEditor,
-                onDeleteTip: { deleteTipsFromCalendar(for: $0) },
-                onEdit: presentDayEditor,
-                onDelete: deleteDayFromPopover
-            )
+            dayPopover(date: dayDate, entry: visibleEntry, tipCents: visibleTipCents)
             .presentationCompactAdaptation(.popover)
         }
     }
@@ -3496,46 +3458,134 @@ private extension CalendarTabView {
         PayScopeEdition.isClassic ? .classic : storedLayout
     }
 
-    var weekBasedContent: some View {
-        let palette = CalendarPalette(settings: settings, environment: environmentValues)
-        let entriesByDate = service.makeEntriesByDateLookup(from: entries)
+    var plainContent: some View {
+        let palette = CalendarPalette(settings: settings, colorScheme: colorScheme, contrast: contrast)
+        let source = daySource()
 
         return VStack(spacing: 10) {
-            weekBasedHeader
+            plainHeader(palette: palette)
                 .padding(.horizontal, calendarContentHorizontalPadding)
 
             if layout == .agenda {
                 CalendarAgendaView(
                     month: displayedMonth.startOfMonthLocal(),
-                    weeks: weeks(of: displayedMonth, entriesByDate: entriesByDate),
+                    weeks: CalendarWeekModel.weeks(of: displayedMonth, day: source.day),
                     palette: palette,
                     breakMode: settings.effectiveCalendarHoursBreakMode,
                     showsTipsOnly: isTipCalendarDisplayActive,
                     now: now,
                     bottomInset: 0,
-                    onSelectDay: { selectedPopoverDay = $0 },
-                    popoverBinding: dayPopoverBinding,
-                    dayPopover: { dayPopover(for: $0, entriesByDate: entriesByDate) }
+                    onSelectDay: openDay,
+                    dayMenu: { dayMenu(for: $0, entriesByDate: source.entriesByDate) }
                 )
                 .transition(.opacity)
             } else {
-                weeksPager(palette: palette, entriesByDate: entriesByDate)
-                    .padding(.bottom, 10)
+                monthContent(palette: palette, source: source)
                     .transition(.opacity)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 2)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            summaryCard(entriesByDate: entriesByDate)
-                .padding(.horizontal, calendarContentHorizontalPadding)
-                .padding(.bottom, 8)
+        .padding(.top, 6)
+        .background(Color.payScopePage.ignoresSafeArea())
+    }
+
+    func monthContent(palette: CalendarPalette, source: DaySource) -> some View {
+        VStack(spacing: 10) {
+            MonthPager(
+                month: displayedMonth,
+                state: pagerState,
+                onSwipe: commitDisplayedMonth
+            ) { month in
+                CalendarMonthGrid(
+                    days: source.days(of: month),
+                    selection: daySelection,
+                    palette: palette,
+                    displayMode: settings.calendarCellDisplayMode ?? .dot,
+                    breakMode: settings.effectiveCalendarHoursBreakMode,
+                    showsTipsOnly: isTipCalendarDisplayActive,
+                    now: now,
+                    onOpen: { openSelectedDay(source: source) }
+                )
+                .padding(.horizontal, 12)
+            }
+
+            CalendarDayCard(
+                month: displayedMonth,
+                pagerState: pagerState,
+                selection: daySelection,
+                palette: palette,
+                showsTipsOnly: isTipCalendarDisplayActive,
+                nextShiftStart: source.nextShiftStart,
+                day: source.day,
+                defaultDay: { CalendarMonthGrid.defaultDay(in: source.days(of: $0), now: now) },
+                onOpen: openDay,
+                onEdit: presentDayEditor,
+                dayMenu: { dayMenu(for: $0, entriesByDate: source.entriesByDate) }
+            )
+            .padding(.horizontal, 12)
+            .padding(.bottom, 8)
         }
     }
 
-    @ToolbarContentBuilder
-    var weekBasedToolbarItems: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
+    func openSelectedDay(source: DaySource) {
+        let days = source.days(of: displayedMonth)
+        openDay(daySelection.resolvedDay(
+            in: displayedMonth,
+            default: CalendarMonthGrid.defaultDay(in: days, now: now)
+        ))
+    }
+
+    /// Opens what the days currently show: the shift, or its tip in tip mode.
+    func openDay(_ date: Date) {
+        if isTipCalendarDisplayActive, settings.effectiveShowTipsButton {
+            presentTipEditor(for: date)
+        } else {
+            presentDayEditor(for: date)
+        }
+    }
+
+    // MARK: Header
+
+    func plainHeader(palette: CalendarPalette) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    showMonthYearPicker = true
+                } label: {
+                    CalendarPlainMonthTitle(month: displayedMonth, pagerState: pagerState, formatter: Self.monthYearFormatter)
+                }
+                .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.98, pressedOpacity: 0.6))
+                .accessibilityLabel("Monat und Jahr auswählen")
+                .accessibilityValue(germanMonthYear(displayedMonth))
+
+                HStack(spacing: 8) {
+                    CalendarPlainYear(month: displayedMonth, pagerState: pagerState)
+                    if !isDisplayingCurrentMonth {
+                        Button("Heute") {
+                            daySelection.day = nil
+                            jumpToCurrentMonth()
+                        }
+                        .payScopeText(15, .semibold, relativeTo: .subheadline)
+                        .foregroundStyle(palette.accent.text)
+                        .buttonStyle(.plain)
+                        .padding(12)
+                        .contentShape(Rectangle())
+                        .padding(-12)
+                        .accessibilityLabel("Zum aktuellen Monat springen")
+                        .transition(.opacity)
+                    }
+                }
+                .animation(PayScopeMotion.standard(reduceMotion: reduceMotion), value: isDisplayingCurrentMonth)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            monthTotalsButton
+                .layoutPriority(1)
+
+            if settings.effectiveShowTipsButton {
+                tipModeButton(palette: palette)
+            }
+
             CalendarContentMenu(
                 mode: settings.calendarCellDisplayMode ?? .dot,
                 breakMode: settings.effectiveCalendarHoursBreakMode,
@@ -3551,197 +3601,157 @@ private extension CalendarTabView {
                 }
             }
         }
-
-        if selectedWeekStart != nil {
-            ToolbarSpacer(.fixed, placement: .topBarLeading)
-
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    selectWeek(nil)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.left")
-                        Text("Monat")
-                    }
-                    .fontWeight(.semibold)
-                }
-                .accessibilityLabel("Zurück zum Monat")
-            }
-        }
-
-        if settings.effectiveShowTipsButton {
-            ToolbarItem(placement: .topBarTrailing) {
-                tipsToolbarButton
-            }
-        }
+        .frame(minHeight: 62)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 
-    // MARK: Header
+    /// Switches the days to their tips and back.
+    func tipModeButton(palette: CalendarPalette) -> some View {
+        let isActive = isTipCalendarDisplayActive
+        let showsAmount = settings.effectiveShowTipsButtonAmount
+        let tone = palette.accent
 
-    var weekBasedHeader: some View {
-        let week = selectedWeek
-
-        return HStack(spacing: 10) {
-            Button {
-                showMonthYearPicker = true
-            } label: {
-                ZStack(alignment: .leading) {
-                    if let week {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(week.title)
-                                .payScopeFont(size: 27, weight: .heavy, relativeTo: .title)
-                                .payScopeNumericTransition(value: week.number)
-                            Text(week.rangeText())
-                                .payScopeFont(size: 13, weight: .semibold, relativeTo: .footnote)
-                                .foregroundStyle(.secondary)
-                                .payScopeNumericTransition(value: week.start)
-                        }
+        return Button {
+            withAnimation(PayScopeMotion.quick(reduceMotion: reduceMotion)) {
+                isTipCalendarDisplayActive.toggle()
+            }
+        } label: {
+            VStack(spacing: 0) {
+                Image(systemName: isActive ? "eurosign.circle.fill" : "eurosign.circle")
+                    .font(.system(size: showsAmount ? 16 : 19, weight: .semibold))
+                if showsAmount {
+                    Text(CalendarText.euro(displayedMonthTipTotalCents))
+                        .font(.system(size: 11, weight: .semibold))
                         .monospacedDigit()
                         .lineLimit(1)
-                        .transition(.opacity)
-                    } else {
-                        CalendarMonthTitle(month: displayedMonth, pagerState: pagerState, formatter: Self.monthYearFormatter)
-                            .transition(.opacity)
-                    }
+                        .fixedSize()
+                        .payScopeNumericTransition(value: displayedMonthTipTotalCents)
                 }
             }
-            .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.98, pressedOpacity: 0.6))
-            .accessibilityLabel(week.map { "Kalenderwoche \($0.number), \($0.rangeText())" } ?? "Monat und Jahr auswählen")
-            .accessibilityValue(germanMonthYear(displayedMonth))
+            .foregroundStyle(isActive ? tone.onFill : .primary)
+            .padding(.horizontal, showsAmount ? 9 : 0)
+            .frame(minWidth: 44, minHeight: 44)
+            .background(isActive ? tone.fill : palette.card, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.92))
+        .sensoryFeedback(.selection, trigger: isActive)
+        .accessibilityLabel("Trinkgeld im Kalender")
+        .accessibilityValue(isActive ? "Aktiv" : "Inaktiv")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
 
-            Spacer(minLength: 4)
+    var monthTotalsButton: some View {
+        let cents = monthMoneyPillWageValue(for: monthMoneyBreakdown(for: displayedMonthSummary))
+            + (settings.effectiveShowTipsButton ? displayedMonthTipTotalCents : 0)
+        let hours = CalendarText.hours(displayedMonthSummary.totalSeconds) + " h"
 
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    if !isDisplayingCurrentMonth {
-                        Button("Heute") {
-                            closeWeekImmediately()
-                            jumpToCurrentMonth()
-                        }
-                        .payScopeFont(size: 15, weight: .bold, relativeTo: .subheadline)
-                        .foregroundStyle(.primary)
-                        .buttonStyle(.plain)
-                        .padding(.horizontal, 13)
-                        .frame(height: 44)
-                        .contentShape(Capsule())
-                        .glassEffect(.regular.interactive(), in: Capsule())
-                        .accessibilityLabel("Zum aktuellen Monat springen")
-                        .transition(reduceMotion ? .opacity : .scale(scale: 0.8, anchor: .trailing).combined(with: .opacity))
-                    }
-
-                    HStack(spacing: 0) {
-                        calendarMonthNavButton(
-                            systemName: "chevron.left",
-                            accessibilityLabel: week == nil ? "Vorheriger Monat" : "Vorherige Woche"
-                        ) {
-                            step(by: -1)
-                        }
-                        Divider()
-                            .frame(height: 18)
-                        calendarMonthNavButton(
-                            systemName: "chevron.right",
-                            accessibilityLabel: week == nil ? "Nächster Monat" : "Nächste Woche"
-                        ) {
-                            step(by: 1)
-                        }
-                    }
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                }
+        return Button {
+            showMonthMoneyPopover = true
+        } label: {
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(CalendarText.euro(cents))
+                    .payScopeText(20, .bold, relativeTo: .title3)
+                    .foregroundStyle(.primary)
+                    .payScopeNumericTransition(value: cents)
+                Text(hours)
+                    .payScopeText(14, relativeTo: .subheadline)
+                    .foregroundStyle(.secondary)
+                    .payScopeNumericTransition(value: hours)
             }
-            .fixedSize()
+            .monospacedDigit()
+            .lineLimit(1)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity, minHeight: 50)
-        .padding(.leading, 4)
-        .animation(PayScopeMotion.standard(reduceMotion: reduceMotion), value: isDisplayingCurrentMonth)
-    }
-
-    // MARK: Weeks
-
-    var selectedWeek: CalendarWeekModel? {
-        guard let selectedWeekStart else { return nil }
-        return weekFrame(of: displayedMonth).first { $0.start == selectedWeekStart }
-    }
-
-    /// Week boundaries only, without looking up any entries.
-    func weekFrame(of month: Date) -> [CalendarWeekModel] {
-        CalendarWeekModel.weeks(of: month) { CalendarDayModel(date: $0) }
-    }
-
-    func weeksPager(palette: CalendarPalette, entriesByDate: [Date: DayEntry]) -> some View {
-        MonthPager(
-            month: displayedMonth,
-            state: pagerState,
-            isScrollEnabled: selectedWeekStart == nil,
-            onSwipe: commitDisplayedMonth
-        ) { month in
-            CalendarWeeksView(
-                weeks: weeks(of: month, entriesByDate: entriesByDate),
-                selectedWeek: month.isSameLocalDay(as: displayedMonth.startOfMonthLocal()) ? selectedWeekStart : nil,
-                palette: palette,
-                displayMode: settings.calendarCellDisplayMode ?? .dot,
-                breakMode: settings.effectiveCalendarHoursBreakMode,
-                showsTipsOnly: isTipCalendarDisplayActive,
-                now: now,
-                onSelectWeek: selectWeek,
-                onStepWeek: step,
-                onSelectDay: { selectedPopoverDay = $0 },
-                popoverBinding: dayPopoverBinding,
-                dayPopover: { dayPopover(for: $0, entriesByDate: entriesByDate) }
-            )
-            .padding(.horizontal, calendarContentHorizontalPadding)
+        .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.97, pressedOpacity: 0.6))
+        // On iOS this is the popover's own edge: arrow on top, content below.
+        .popover(isPresented: $showMonthMoneyPopover, arrowEdge: .top) {
+            monthDetailsPopover
+                .presentationCompactAdaptation(.popover)
         }
+        .accessibilityLabel("\(earningsTitle) \(CalendarText.euro(cents)), \(hours)")
+        .accessibilityHint("Details anzeigen")
     }
 
-    var weekMorph: Animation {
-        reduceMotion ? PayScopeMotion.fade : .spring(response: 0.48, dampingFraction: 0.84)
-    }
+    /// Earnings and hours of the month in one list.
+    var monthDetailsPopover: some View {
+        let breakdown = monthMoneyBreakdown(for: displayedMonthSummary)
+        let tips = settings.effectiveShowTipsButton ? displayedMonthTipTotalCents : 0
+        let euro = { (cents: Int) in PayScopeFormatters.currencyString(cents: cents) }
+        let deductions = breakdown.pensionCents + breakdown.wageTaxCents
 
-    func selectWeek(_ start: Date?) {
-        selectedPopoverDay = nil
-        monthSelectionFeedbackTrigger += 1
-        withAnimation(weekMorph) {
-            selectedWeekStart = start
+        return VStack(spacing: 9) {
+            detailRow("Schichtlohn", euro(breakdown.grossCents))
+            if breakdown.bonusCents > 0 {
+                detailRow("Zuschläge", euro(breakdown.bonusCents))
+                detailRow("Brutto", euro(breakdown.grossCents + breakdown.bonusCents), isStrong: true)
+            }
+            if breakdown.wageTaxCents > 0 { detailRow("Lohnsteuer", "−" + euro(breakdown.wageTaxCents)) }
+            if breakdown.pensionCents > 0 { detailRow("Rentenversicherung", "−" + euro(breakdown.pensionCents)) }
+            if deductions > 0 { detailRow("Netto", euro(breakdown.netCents), isStrong: true) }
+            if tips > 0 {
+                detailRow("Trinkgeld", euro(tips))
+                detailRow("Zusammen", euro(breakdown.netCents + tips), isStrong: true)
+            }
+
+            Divider().padding(.vertical, 3)
+
+            ForEach(monthWeekHourSummaries, id: \.id) { week in
+                detailRow("KW \(week.weekNumber)", CalendarText.hours(week.seconds) + " h")
+            }
+            detailRow("Stunden", CalendarText.hours(displayedMonthSummary.totalSeconds) + " h", isStrong: true)
         }
+        .padding(18)
+        .frame(width: 290)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .presentationBackground(Color.payScopeCard)
     }
 
-    func step(by delta: Int) {
-        guard let selectedWeekStart else {
-            shiftDisplayedMonth(by: delta)
-            return
+    func detailRow(_ title: String, _ value: String, isStrong: Bool = false) -> some View {
+        HStack {
+            Text(title)
+                .payScopeText(15, isStrong ? .semibold : .regular, relativeTo: .subheadline)
+                .foregroundStyle(isStrong ? .primary : .secondary)
+            Spacer(minLength: 10)
+            Text(value)
+                .payScopeText(15, isStrong ? .semibold : .regular, relativeTo: .subheadline)
+                .monospacedDigit()
         }
-        let weeks = weekFrame(of: displayedMonth)
-        guard let index = weeks.firstIndex(where: { $0.start == selectedWeekStart }) else { return }
-        if weeks.indices.contains(index + delta) {
-            selectWeek(weeks[index + delta].start)
-            return
-        }
-        guard let month = Calendar.current.date(byAdding: .month, value: delta, to: displayedMonth.startOfMonthLocal()) else { return }
-        let neighbours = weekFrame(of: month)
-        selectWeek((delta > 0 ? neighbours.first : neighbours.last)?.start)
-        commitDisplayedMonth(month)
-    }
-
-    func closeWeekImmediately() {
-        guard selectedWeekStart != nil else { return }
-        withAnimation(weekMorph) { selectedWeekStart = nil }
-    }
-
-    /// A month chosen elsewhere (picker, new shift) starts with its overview.
-    func closeWeekIfOutside(_ month: Date) {
-        guard let selectedWeekStart,
-              !weekFrame(of: month).contains(where: { $0.start == selectedWeekStart }) else { return }
-        self.selectedWeekStart = nil
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: Data
 
-    func weeks(of month: Date, entriesByDate: [Date: DayEntry]) -> [CalendarWeekModel] {
+    /// Looks up everything the views show about a day, prepared once per update.
+    struct DaySource {
+        let entriesByDate: [Date: DayEntry]
+        let day: (Date) -> CalendarDayModel
+
+        func nextShiftStart(after now: Date) -> Date? {
+            entriesByDate.values.lazy.compactMap { entry -> Date? in
+                guard entry.type == .work || entry.type == .manual,
+                      let start = entry.shiftStart, let end = entry.shiftEnd,
+                      start > now, end > start else { return nil }
+                return start
+            }.min()
+        }
+
+        func days(of month: Date) -> [CalendarDayModel] {
+            let start = month.startOfMonthLocal()
+            let count = Calendar.current.range(of: .day, in: .month, for: start)?.count ?? 0
+            return (0..<count).map { day(start.addingDays($0).startOfDayLocal()) }
+        }
+    }
+
+    func daySource() -> DaySource {
+        let entriesByDate = service.makeEntriesByDateLookup(from: entries)
         let results = derivedSnapshot.dayResultsByDate
         let holidays = derivedSnapshot.holidayDates
         let tips = settings.effectiveShowTipsButton ? derivedSnapshot.tipCentsByDate : [:]
         let share = payoutShare
 
-        return CalendarWeekModel.weeks(of: month) { date in
+        return DaySource(entriesByDate: entriesByDate) { date in
             var day = CalendarDayModel(date: date)
             day.tipCents = tips[date] ?? 0
             day.isHoliday = holidays.contains(date)
@@ -3778,42 +3788,63 @@ private extension CalendarTabView {
         return gross > 0 ? Double(breakdown.netCents) / Double(gross) : 1
     }
 
-    func dayPopover(for day: CalendarDayModel, entriesByDate: [Date: DayEntry]) -> some View {
-        ShiftViewPopover(
-            date: day.date,
-            entry: entriesByDate[day.date].flatMap { isVisibleInCalendarCell($0) ? $0 : nil },
-            entries: entries,
-            tipCents: day.tipCents,
-            settings: settings,
-            onEditTip: presentTipEditor,
-            onDeleteTip: { deleteTipsFromCalendar(for: $0) },
-            onEdit: presentDayEditor,
-            onDelete: deleteDayFromPopover
-        )
+    /// Long press on a day: what the shift editor does not offer.
+    @ViewBuilder
+    func dayMenu(for day: CalendarDayModel, entriesByDate: [Date: DayEntry]) -> some View {
+        if settings.effectiveShowTipsButton || day.tipCents > 0 {
+            Button(day.tipCents > 0 ? "Trinkgeld bearbeiten" : "Trinkgeld eintragen", systemImage: "eurosign.circle") {
+                presentTipEditor(for: day.date)
+            }
+        }
+        if day.hasEntry {
+            let share = payoutShare
+            let details = ShiftDayDetails(
+                date: day.date,
+                entry: entriesByDate[day.date],
+                entries: entries,
+                tipCents: day.tipCents,
+                settings: settings,
+                payShare: share
+            )
+            ShareLink(item: details.shareText(payLabel: share < 1 ? "Lohn netto" : "Lohn")) {
+                Label("Teilen", systemImage: "square.and.arrow.up")
+            }
+        }
     }
 
-    // MARK: Summary
-
-    func summaryCard(entriesByDate: [Date: DayEntry]) -> some View {
-        let weeks = weeks(of: displayedMonth, entriesByDate: entriesByDate)
-        let openWeek = weeks.first { $0.start == selectedWeekStart }
-        var totals = openWeek?.totals ?? CalendarPeriodTotals(days: weeks.flatMap(\.days))
-        if openWeek == nil {
-            totals.seconds = displayedMonthSummary.totalSeconds
-            totals.payCents = monthMoneyPillWageValue(for: monthMoneyBreakdown(for: displayedMonthSummary))
+    /// PayScope Classic keeps the popover of 1.6.2.
+    @ViewBuilder
+    func dayPopover(date: Date, entry: DayEntry?, tipCents: Int) -> some View {
+        if PayScopeEdition.isClassic {
+            ShiftViewPopover(
+                date: date,
+                entry: entry,
+                entries: entries,
+                tipCents: tipCents,
+                settings: settings,
+                onEditTip: presentTipEditor,
+                onDeleteTip: { deleteTipsFromCalendar(for: $0) },
+                onEdit: presentDayEditor,
+                onDelete: deleteDayFromPopover
+            )
+        } else {
+            ShiftDayPopover(
+                details: ShiftDayDetails(
+                    date: date,
+                    entry: entry,
+                    entries: entries,
+                    tipCents: tipCents,
+                    settings: settings,
+                    payShare: 1
+                ),
+                settings: settings,
+                payLabel: "Lohn",
+                onEditTip: presentTipEditor,
+                onDeleteTip: { deleteTipsFromCalendar(for: $0) },
+                onEdit: presentDayEditor,
+                onDelete: deleteDayFromPopover
+            )
         }
-
-        return CalendarSummaryCard(
-            totals: totals,
-            earningsTitle: earningsTitle,
-            showsTips: settings.effectiveShowTipsButton,
-            accent: settings.themeAccent.color,
-            hasDetails: openWeek == nil,
-            showsHours: $showMonthHoursPopover,
-            showsMoney: $showMonthMoneyPopover,
-            hoursPopover: { monthHoursSummaryPopover() },
-            moneyPopover: { monthMoneySummaryPopover(summary: displayedMonthSummary) }
-        )
     }
 
     var earningsTitle: String {
@@ -3822,6 +3853,40 @@ private extension CalendarTabView {
         case .gross: "Verdienst brutto"
         case .shiftPay: "Schichtlohn"
         }
+    }
+}
+
+/// Month name of the plain layouts; follows the finger like the year below it.
+private struct CalendarPlainMonthTitle: View {
+    let month: Date
+    let pagerState: MonthPagerState
+    let formatter: DateFormatter
+
+    var body: some View {
+        let name = formatter.string(from: pagerState.visibleMonth ?? month).split(separator: " ").first.map(String.init) ?? ""
+
+        Text(name)
+            .payScopeText(34, .bold, relativeTo: .largeTitle)
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .contentShape(Rectangle())
+            .sensoryFeedback(trigger: pagerState.visibleMonth) { _, newMonth in
+                newMonth == nil ? nil : .selection
+            }
+    }
+}
+
+private struct CalendarPlainYear: View {
+    let month: Date
+    let pagerState: MonthPagerState
+
+    var body: some View {
+        Text(verbatim: "\(Calendar.current.component(.year, from: pagerState.visibleMonth ?? month))")
+            .payScopeText(15, relativeTo: .subheadline)
+            .foregroundStyle(.secondary)
+            .monospacedDigit()
+            .accessibilityHidden(true)
     }
 }
 
@@ -6231,14 +6296,7 @@ private enum CalendarTabViewPreviewData {
             date: day,
             settings: settings,
             onDaySaved: nil,
-            previewEntry: entry,
-            calendarPreview: AnyView(
-                CalendarSheetPreviewCard(
-                    date: day,
-                    entry: entry,
-                    settings: settings
-                )
-            )
+            previewEntry: entry
         )
         .environmentObject(CloudKitService.shared)
         .modelContainer(
@@ -6277,83 +6335,5 @@ private enum CalendarTabViewPreviewData {
             ],
             inMemory: true
         )
-    }
-}
-
-private struct CalendarSheetPreviewCard: View {
-    let date: Date
-    let entry: DayEntry
-    let settings: Settings
-
-    private var accent: Color {
-        settings.categoryColor(for: entry.type)
-    }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            dayTile
-
-            VStack(alignment: .leading, spacing: 7) {
-                Label(entry.type.label, systemImage: entry.type.icon)
-                    .font(.headline.weight(.semibold))
-                    .foregroundStyle(accent)
-                    .lineLimit(1)
-
-                Text(PayScopeFormatters.day.string(from: date.startOfDayLocal()))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-
-                HStack(spacing: 8) {
-                    previewChip(title: "Dauer", value: "08:15")
-                    previewChip(title: "Zeit", value: "08:30-17:15")
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(14)
-        .payScopeLiquidGlass(accent: accent, cornerRadius: 24, tintOpacity: 0.08)
-    }
-
-    private var dayTile: some View {
-        RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .fill(accent.opacity(0.105))
-            .frame(width: 112, height: 112)
-            .overlay(
-                VStack(spacing: 6) {
-                    Text("\(Calendar.current.component(.day, from: date))")
-                        .font(.system(size: 36, weight: .semibold, design: .rounded))
-                        .foregroundStyle(accent)
-
-                    VStack(spacing: 2) {
-                        HStack(spacing: 4) {
-                            Image(systemName: entry.type.icon)
-                            Text("08:15")
-                        }
-                        .font(.caption2.bold())
-                        .foregroundStyle(.primary)
-                    }
-                }
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(accent.opacity(0.24), lineWidth: 1)
-            )
-            .payScopeLiquidGlass(accent: accent, cornerRadius: 22, tintOpacity: 0.085)
-    }
-
-    private func previewChip(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.weight(.bold))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.72)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .payScopeGlassControl(accent: accent, cornerRadius: 11, tintOpacity: 0.075, isInteractive: false)
     }
 }

@@ -38,6 +38,30 @@ final class CalendarWeekModelTests: XCTestCase {
         XCTAssertFalse(day.isCredited)
     }
 
+    func testCountdownCoversOnlyTheRunningAndTheNextShift() throws {
+        var day = CalendarDayModel(date: try date(2026, 12, 22), type: .work)
+        let start = try date(2026, 12, 22, 9)
+        day.start = start
+        day.end = try date(2026, 12, 22, 17)
+
+        XCTAssertEqual(day.countdownText(nextShiftStart: start, now: try date(2026, 12, 22, 5, 40)), "in 3:20 h")
+        XCTAssertEqual(day.countdownText(nextShiftStart: start, now: try date(2026, 12, 19, 12)), "in 3 Tagen")
+        XCTAssertEqual(day.countdownText(nextShiftStart: nil, now: start), "noch 8:00 h")
+        XCTAssertEqual(day.countdownText(nextShiftStart: nil, now: try date(2026, 12, 22, 16, 59).addingTimeInterval(30)), "noch 0:01 h")
+        XCTAssertNil(day.countdownText(nextShiftStart: nil, now: try date(2026, 12, 22, 17)))
+        XCTAssertNil(day.countdownText(nextShiftStart: try date(2026, 12, 21, 9), now: try date(2026, 12, 20)))
+    }
+
+    func testProgressStaysBetweenStartAndEnd() throws {
+        var day = CalendarDayModel(date: try date(2026, 12, 5), type: .work)
+        XCTAssertEqual(day.progress(at: try date(2026, 12, 5)), 0)
+        day.start = try date(2026, 12, 5, 22)
+        day.end = try date(2026, 12, 6, 6)
+        XCTAssertEqual(day.progress(at: try date(2026, 12, 5, 12)), 0)
+        XCTAssertEqual(day.progress(at: try date(2026, 12, 6, 2)), 0.5)
+        XCTAssertEqual(day.progress(at: try date(2026, 12, 7)), 1)
+    }
+
     func testTotalsIncludeTipsAndCountOnlyShifts() throws {
         let shift = CalendarDayModel(date: try date(2026, 12, 1), type: .work, paidSeconds: 28_800, payCents: 13_200, tipCents: 500)
         let vacation = CalendarDayModel(date: try date(2026, 12, 2), type: .vacation, paidSeconds: 28_800, payCents: 13_200)
@@ -78,24 +102,39 @@ final class CalendarWeekModelTests: XCTestCase {
         XCTAssertEqual(CalendarText.hours(28_800), "8:00")
     }
 
-    func testOpenWeekKeepsBarsInsideTheGrid() throws {
-        let month = CalendarWeekModel.weeks(of: try date(2026, 12, 1)) { date in
-            var day = CalendarDayModel(date: date, type: .work)
-            day.start = date.addingTimeInterval(22 * 3600)
-            day.end = date.addingTimeInterval(30 * 3600)
-            return day
+    func testCellShowsTheChosenValue() throws {
+        var day = CalendarDayModel(date: try date(2026, 12, 5), type: .work)
+        day.start = try date(2026, 12, 5, 13)
+        day.end = try date(2026, 12, 5, 21, 30)
+        day.paidSeconds = 28_800
+        day.presenceSeconds = 30_600
+        func text(_ mode: CalendarCellDisplayMode, _ breaks: CalendarHoursBreakMode = .withoutBreak, tips: Bool = false) -> String {
+            day.cellContent(displayMode: mode, breakMode: breaks, showsTipsOnly: tips).text
         }
-        for size in [CGSize(width: 343, height: 430), CGSize(width: 408, height: 640)] {
-            let layout = CalendarWeeksLayout(size: size, weeks: month, selectedWeek: month[1].start)
-            XCTAssertEqual(layout.hours, 8...30)
-            for day in month[1].days {
-                let column = CalendarWeekModel.column(of: day.date)
-                let cell = layout.dayFrame(row: 1, column: column)
-                let bar = layout.contentFrame(for: day, row: 1).offsetBy(dx: cell.minX, dy: cell.minY)
-                XCTAssertTrue(layout.cardFrame(row: 1).contains(bar))
-            }
-            let closed = CalendarWeeksLayout(size: size, weeks: month, selectedWeek: nil)
-            XCTAssertLessThanOrEqual(closed.cardFrame(row: 4).maxY, size.height + 0.5)
-        }
+        XCTAssertEqual(text(.hours), "8:00")
+        XCTAssertEqual(text(.hours, .withBreak), "8:30")
+        XCTAssertEqual(text(.startTime), "13:00")
+        XCTAssertEqual(text(.startAndEndTime), "13:00\n21:30")
+        XCTAssertEqual(text(.dot), "")
+        XCTAssertTrue(day.cellContent(displayMode: .hours, breakMode: .withoutBreak, showsTipsOnly: true).isEmpty)
+
+        // Days without clock times keep their hours in every time mode.
+        let vacation = CalendarDayModel(date: try date(2026, 12, 7), type: .vacation, paidSeconds: 27_000)
+        XCTAssertEqual(vacation.cellContent(displayMode: .endTime, breakMode: .withoutBreak, showsTipsOnly: false).text, "7:30")
+    }
+
+    func testMonthSelectsTodayThenTheFirstEntry() throws {
+        var days = try weeks(2026, 12).flatMap(\.days)
+        days[3].type = .work
+        let today = try date(2026, 12, 17, 9)
+        let later = try date(2027, 1, 10)
+        XCTAssertEqual(CalendarMonthGrid.defaultDay(in: days, now: today), try date(2026, 12, 17))
+        XCTAssertEqual(CalendarMonthGrid.defaultDay(in: days, now: later), try date(2026, 12, 4))
+        XCTAssertEqual(CalendarMonthGrid.defaultDay(in: try weeks(2026, 11).flatMap(\.days), now: later), try date(2026, 11, 1))
+
+        let selection = CalendarDaySelectionState()
+        selection.day = try date(2026, 12, 24)
+        XCTAssertEqual(selection.resolvedDay(in: try date(2026, 12, 1), default: today), try date(2026, 12, 24))
+        XCTAssertEqual(selection.resolvedDay(in: try date(2027, 1, 1), default: later), later)
     }
 }

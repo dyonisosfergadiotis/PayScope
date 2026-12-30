@@ -97,4 +97,42 @@ final class StatsMonthOverviewTests: XCTestCase {
         XCTAssertEqual(result.weeks.map(\.seconds), [3 * 3600, 5 * 3600, 0, 0, 7 * 3600])
         XCTAssertEqual(result.weeks.reduce(0) { $0 + $1.seconds }, result.totalSeconds)
     }
+
+    func testEarnedPartStopsTodayWhilePlannedDaysStayVisible() {
+        let result = overview(
+            month: date(2026, 12, 1),
+            now: date(2026, 12, 17),
+            entries: [
+                shift(2026, 12, 16, hours: 6),
+                CalculationInputSnapshot(date: date(2026, 12, 18), type: .vacation, creditedOverrideSeconds: 7 * 3600),
+                shift(2026, 11, 17, hours: 4),
+                shift(2026, 11, 18, hours: 5)
+            ]
+        )
+
+        XCTAssertEqual(result.earnedThroughDay, 17)
+        XCTAssertEqual(result.earnedCents, 6 * 1600)
+        XCTAssertEqual(result.totalCents, 13 * 1600)
+        XCTAssertEqual(result.comparison, .init(differenceCents: 2 * 1600, throughDay: 17))
+        XCTAssertEqual(result.typeTotals.map(\.seconds), [6 * 3600, 7 * 3600])
+        XCTAssertEqual(result.typeTotals.map(\.cents), [6 * 1600, 7 * 1600])
+        XCTAssertEqual(result.typeTotals.last?.type, .vacation)
+        XCTAssertEqual(result.weeks[2].segments.map(\.isPlanned), [false, true])
+        XCTAssertEqual(result.weeks[2].firstDay, 14)
+        XCTAssertEqual(result.weeks[2].lastDay, 20)
+        XCTAssertEqual(result.previousSeconds, 9 * 3600)
+        XCTAssertTrue(result.hasPlannedDays)
+    }
+
+    func testFutureMonthCountsAsPlanned() {
+        let result = overview(
+            month: date(2027, 1, 1),
+            now: date(2026, 12, 17),
+            entries: [shift(2027, 1, 5, hours: 6), shift(2026, 12, 2, hours: 8)]
+        )
+
+        XCTAssertEqual(result.earnedThroughDay, 0)
+        XCTAssertEqual(result.earnedCents, 0)
+        XCTAssertEqual(result.comparison, .init(differenceCents: -2 * 1600, throughDay: nil))
+    }
 }

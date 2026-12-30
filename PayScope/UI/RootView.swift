@@ -23,6 +23,7 @@ struct RootView: View {
     @State private var hasHandledInitialActivePhase = false
     @State private var pendingLiveActivitySyncTask: Task<Void, Never>?
     @State private var pendingWatchSnapshotSyncTask: Task<Void, Never>?
+    @State private var pendingWidgetReloadTask: Task<Void, Never>?
     @StateObject private var connectivityMonitor = ConnectivityMonitor()
     @StateObject private var watchSnapshotBridge = WatchSnapshotBridge()
 
@@ -108,9 +109,10 @@ struct RootView: View {
             NotificationCenter.default.publisher(for: .settingsDidChange)
                 .receive(on: RunLoop.main)
         ) { _ in
-            scheduleLiveActivitySync()
-            scheduleWatchSnapshotSync()
-            reloadAppWidgets()
+            // Every tap in the settings saves; one refresh after the last is enough.
+            scheduleLiveActivitySync(delayNanoseconds: 800_000_000)
+            scheduleWatchSnapshotSync(delayNanoseconds: 800_000_000)
+            scheduleWidgetReload()
         }
         .task {
             PayScopeChangeSync.shared.installReload {
@@ -153,9 +155,9 @@ struct RootView: View {
             scheduleLiveActivitySync()
         }
         .onChange(of: settingsList.first?.updatedAt) { _, _ in
-            scheduleLiveActivitySync()
-            scheduleWatchSnapshotSync()
-            reloadAppWidgets()
+            scheduleLiveActivitySync(delayNanoseconds: 800_000_000)
+            scheduleWatchSnapshotSync(delayNanoseconds: 800_000_000)
+            scheduleWidgetReload()
         }
         .onChange(of: settingsList.first?.themeAccent) { _, newAccent in
             guard let newAccent else { return }
@@ -165,7 +167,16 @@ struct RootView: View {
         }
         .task(id: scenePhase) { await maintainLocalLiveActivity() }
         .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .background { Task { await syncLiveActivity() } }
+            if newPhase == .background {
+                Task { await syncLiveActivity() }
+                if pendingWidgetReloadTask != nil {
+                    // The app may be suspended before the delayed refresh runs.
+                    pendingWidgetReloadTask?.cancel()
+                    pendingWidgetReloadTask = nil
+                    syncWatchSnapshotIfPossible()
+                    reloadAppWidgets()
+                }
+            }
             if newPhase == .active {
                 #if os(iOS)
                 if let accent = settingsList.first?.themeAccent {
@@ -238,6 +249,16 @@ struct RootView: View {
             }
             guard !Task.isCancelled else { return }
             syncWatchSnapshotIfPossible()
+        }
+    }
+
+    private func scheduleWidgetReload() {
+        pendingWidgetReloadTask?.cancel()
+        pendingWidgetReloadTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            guard !Task.isCancelled else { return }
+            pendingWidgetReloadTask = nil
+            reloadAppWidgets()
         }
     }
 
@@ -573,14 +594,13 @@ private struct MainTabNavigationView: View {
                     settings: settings,
                     onDaySaved: { date, _ in
                         displayedMonth = date.startOfMonthLocal()
-                    },
-                    allowsDateSelection: true
+                    }
                 )
             }
             .sheet(isPresented: featureSplashSheetBinding) {
                 FeatureSplashSheetView(
-                    cards: FeatureSplashNotes.cards,
-                    accent: settings.themeAccent.color,
+                    items: FeatureSplashNotes.items,
+                    settings: settings,
                     onDone: {
                         hasSeenFeatureSplash = true
                     }
@@ -613,7 +633,8 @@ private struct MainTabNavigationView: View {
     private var featureSplashSheetBinding: Binding<Bool> {
         Binding(
             get: {
-                !hasSeenFeatureSplash
+                // PayScope Classic keeps the old calendar and settings.
+                !hasSeenFeatureSplash && !PayScopeEdition.isClassic
             },
             set: { isPresented in
                 guard !isPresented else { return }

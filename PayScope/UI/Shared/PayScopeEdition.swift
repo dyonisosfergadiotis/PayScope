@@ -12,8 +12,8 @@ enum PayScopeEdition {
 
 enum CalendarLayout: String, CaseIterable, Identifiable {
     case month
-    case agenda
     case classic
+    case agenda
 
     static let storageKey = "payscope.calendar.layout"
 
@@ -21,7 +21,7 @@ enum CalendarLayout: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .month: "Monat"
+        case .month: "Minimal"
         case .agenda: "Agenda"
         case .classic: "Klassisch"
         }

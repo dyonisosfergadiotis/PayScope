@@ -3,6 +3,8 @@ import SwiftUI
 struct DayEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @EnvironmentObject private var cloudKitService: CloudKitService
     private let localStore = LocalDayEntryStore.shared
 
@@ -20,7 +22,8 @@ struct DayEditorView: View {
     private let seededEntries: [DayEntry]
     private let seededHolidayDays: [HolidayCalendarDay]
     private let usesSeededContext: Bool
-    var calendarPreview: AnyView? = nil
+    /// Net mode of the calendar: share of the gross pay that is left.
+    private let payShare: Double
 
     init(
         date: Date,
@@ -31,8 +34,7 @@ struct DayEditorView: View {
         seededEntries: [DayEntry] = [],
         seededHolidayDays: [HolidayCalendarDay] = [],
         usesSeededContext: Bool = false,
-        calendarPreview: AnyView? = nil,
-        allowsDateSelection: Bool = false
+        payShare: Double = 1
     ) {
         self.date = date
         self.settings = settings
@@ -42,7 +44,7 @@ struct DayEditorView: View {
         self.seededEntries = seededEntries.filter(\.isRealTrackedDay)
         self.seededHolidayDays = seededHolidayDays
         self.usesSeededContext = usesSeededContext || !seededEntries.isEmpty || !seededHolidayDays.isEmpty
-        self.calendarPreview = calendarPreview
+        self.payShare = payShare
 
         _selectedDate = State(initialValue: date.startOfDayLocal())
 
@@ -95,6 +97,8 @@ struct DayEditorView: View {
     @State private var showDiscardConfirm = false
     @State private var showDeleteConfirm = false
     @State private var isBreakEditorVisible = false
+    /// Height of everything below the top bar; the sheet is only as tall as that.
+    @State private var contentHeight: CGFloat = 0
     @State private var categoryFeedbackTrigger = 0
     @State private var shortcutFeedbackTrigger = 0
     @State private var saveFeedbackTrigger = 0
@@ -108,20 +112,6 @@ struct DayEditorView: View {
     private var settingsShortcutName3: String { settings.shiftShortcutName3 ?? "" }
 
     private let service = CalculationService()
-    private static let weekdayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "de_DE")
-        formatter.dateFormat = "EEEE"
-        return formatter
-    }()
-
-    private static let monthYearFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "de_DE")
-        formatter.dateFormat = "MMMM yyyy"
-        return formatter
-    }()
-
     private static func previewMinuteOfDay(from date: Date) -> Int {
         let components = Calendar.current.dateComponents([.hour, .minute], from: date)
         return (components.hour ?? 0) * 60 + (components.minute ?? 0)
@@ -130,12 +120,6 @@ struct DayEditorView: View {
     @State private var isLoading = false
     @State private var pendingLoadAfterCurrentCycle = false
     @State private var hasUnsavedUserChanges = false
-
-    private var timelineBounds: ClosedRange<Int> {
-        let minValue = 0
-        let maxValue = ShiftTimeRange.minutesPerDay
-        return minValue...maxValue
-    }
 
     private var allEntriesEffective: [DayEntry] {
         entryCache.effectiveEntries
@@ -155,37 +139,44 @@ struct DayEditorView: View {
 
     var body: some View {
         dayEditorRoot
-            .dayEditorSheetSurface()
-            .presentationDetents(Self.editorDetents)
+            .presentationBackground(Color.payScopeCard)
+            .presentationDetents([.height(Self.topBarHeight + (contentHeight > 0 ? contentHeight : 480))])
             .presentationDragIndicator(.visible)
             .modifier(DiscardDraftGuard(hasChanges: hasDraftChanges))
             .sensoryFeedback(.selection, trigger: categoryFeedbackTrigger)
             .sensoryFeedback(.selection, trigger: shortcutFeedbackTrigger)
             .sensoryFeedback(.success, trigger: saveFeedbackTrigger)
             .sensoryFeedback(.warning, trigger: deleteFeedbackTrigger)
-            .sheet(isPresented: $isDateEditorVisible, onDismiss: {
-                showDateConflict = conflictingDay != nil
-            }) {
-                ShiftDatePickerSheet(selection: selectedDayBinding, accent: categoryAccent)
-            }
             .sheet(isPresented: isEditingShortcutBinding) {
                 shortcutEditorSheet
             }
     }
 
     private var dayEditorRoot: some View {
-        NavigationStack {
+        let palette = CalendarPalette(settings: settings, colorScheme: colorScheme, contrast: contrast)
+        let surface = DayEditorHeadSurface(tint: palette.tone(for: selectedType).tint)
+
+        return VStack(spacing: 0) {
+            topBar(palette: palette)
+                .background(surface)
+            ScrollView {
+                editorContent(palette: palette)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.immediately)
+        }
+        .background {
+            // Continues the head or the card behind the content while scrolling.
             VStack(spacing: 0) {
-                dayEditorHeader
-                dayEditorScrollContent
+                surface
+                if showsDetails { Color.payScopeCard } else { surface }
             }
-            .navigationTitle(dayEditorTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbarBackground(.hidden, for: .bottomBar)
-            .toolbar {
-                dayEditorToolbar
-            }
+            .ignoresSafeArea()
+        }
+        .onTapGesture {
+            // The number pad has no key of its own to close it.
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
         .onAppear(perform: handleAppear)
         .onChange(of: selectedDate) { _, newValue in handleSelectedDateChange(newValue) }
@@ -219,25 +210,54 @@ struct DayEditorView: View {
         }
     }
 
-    private var dayEditorScrollContent: some View {
-        let geometry = PayScopeModalGeometry.sheet
+    // MARK: Layout
 
-        return ScrollView {
-            VStack(spacing: 16) {
-                if selectedType == .work {
-                    shortcutPanel
-                }
-                shiftEditorContent
-            }
-            .padding(.horizontal, geometry.edgePadding)
-            .padding(.top, geometry.edgePadding)
-            .padding(.bottom, 24)
-        }
+    private static let topBarHeight: CGFloat = 80
+
+    /// Templates and break only exist for a shift with start and end.
+    private var showsDetails: Bool {
+        selectedType == .work && !isDateEditorVisible
     }
 
-    @ToolbarContentBuilder
-    private var dayEditorToolbar: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
+    private func editorContent(palette: CalendarPalette) -> some View {
+        let tone = palette.tone(for: selectedType)
+
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                if isDateEditorVisible {
+                    DayEditorCalendar(selection: selectedDate, palette: palette, storedTypes: storedTypes(in:)) { day in
+                        requestDateChange(to: day)
+                        toggleDateEditor()
+                        showDateConflict = conflictingDay != nil
+                    }
+                } else {
+                    timeFields(tone: tone)
+                    categorySlider(palette: palette)
+                    if selectedType != .work { durationNote(palette: palette) }
+                    resultRow(tone: tone)
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DayEditorHeadSurface(tint: tone.tint))
+
+            if showsDetails {
+                VStack(alignment: .leading, spacing: 16) {
+                    templateSection(palette: palette)
+                    breakSection(palette: palette)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 14)
+                .background(Color.payScopeCard)
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
+    private func topBar(palette: CalendarPalette) -> some View {
+        HStack(spacing: 8) {
             Button {
                 if hasDraftChanges {
                     showDiscardConfirm = true
@@ -246,6 +266,7 @@ struct DayEditorView: View {
                 }
             } label: {
                 Image(systemName: "xmark")
+                    .payScopeRoundIcon()
             }
             .accessibilityLabel("Schließen")
             .confirmationDialog(
@@ -258,29 +279,90 @@ struct DayEditorView: View {
                 }
                 Button("Weiter bearbeiten", role: .cancel) { }
             }
-        }
 
-        ToolbarItem(placement: .topBarTrailing) {
-            Button {
-                showDeleteConfirm = true
-            } label: {
-                Image(systemName: "trash")
+            dateButton(palette: palette)
+
+            if hasExistingEntryForSelectedDate {
+                Button {
+                    showDeleteConfirm = true
+                } label: {
+                    Image(systemName: "trash")
+                        .payScopeRoundIcon(foreground: .red)
+                }
+                .accessibilityLabel("Löschen")
             }
-            .disabled(!hasExistingEntryForSelectedDate)
-            .accessibilityLabel("Löschen")
-        }
-        
-        ToolbarSpacer(.fixed, placement: .topBarTrailing)
 
-        ToolbarItem(placement: .topBarTrailing) {
             Button {
                 save()
             } label: {
                 Image(systemName: "checkmark")
+                    .payScopeRoundIcon(
+                        fill: isSaveValid ? palette.accent.fill : .payScopeField,
+                        foreground: isSaveValid ? palette.accent.onFill : .secondary
+                    )
             }
             .disabled(!isSaveValid)
             .accessibilityLabel("Speichern")
         }
+        .buttonStyle(PayScopePressButtonStyle(pressedScale: 0.95))
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(.horizontal, 18)
+        .padding(.top, 24)
+        .frame(height: Self.topBarHeight, alignment: .top)
+    }
+
+    /// Shows the day between the round buttons; a tap opens the calendar below.
+    private func dateButton(palette: CalendarPalette) -> some View {
+        Button(action: toggleDateEditor) {
+            VStack(spacing: 0) {
+                Text(dateCaption)
+                    .payScopeText(13, .semibold, relativeTo: .footnote)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 5) {
+                    Text(dateText)
+                        .payScopeText(17, .bold)
+                        .foregroundStyle(Color.primary)
+                        .payScopeTextTransition(value: dateText)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(palette.accent.text)
+                        .rotationEffect(.degrees(isDateEditorVisible ? 180 : 0))
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PayScopePressButtonStyle(pressedScale: 1, pressedOpacity: 0.5))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(isDateEditorVisible ? "Kalender schließen" : "Datum ändern")
+        .accessibilityValue("\(dateCaption), \(dateText)")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var dateCaption: String {
+        let weekday = selectedDate.formatted(.dateTime.weekday(.wide).locale(Locale(identifier: "de_DE")))
+        // The plus tab opens on today, which may already be taken.
+        return previewEntry == nil && hasExistingEntryForSelectedDate ? "\(weekday) · Eintrag vorhanden" : weekday
+    }
+
+    private var dateText: String {
+        let style = Date.FormatStyle.dateTime.day().month(.wide).locale(Locale(identifier: "de_DE"))
+        let isThisYear = Calendar.current.isDate(selectedDate, equalTo: Date(), toGranularity: .year)
+        return selectedDate.formatted(isThisYear ? style : style.year())
+    }
+
+    private func toggleDateEditor() {
+        isDateEditorVisible.toggle()
+    }
+
+    private func storedTypes(in month: DateInterval) -> [Date: DayType] {
+        let stored = localStore.loadAll(in: month) + allEntriesEffective
+        return Dictionary(
+            stored.filter(\.isRealTrackedDay).map { ($0.date.startOfDayLocal(), $0.type) },
+            uniquingKeysWith: { _, current in current }
+        )
     }
 
     private func handleAppear() {
@@ -398,122 +480,67 @@ struct DayEditorView: View {
         Task { await load(for: selectedDate) }
     }
 
-    private static let editorDetents: Set<PresentationDetent> = [.fraction(0.72), .large]
+    // MARK: Times
 
+    @ViewBuilder
+    private func timeFields(tone: CalendarPalette.Tone) -> some View {
+        if usesManualDurationInput {
+            HHMMInputDurationEditor(title: "Stunden", seconds: $manualWorkedSeconds, accent: tone.text)
+        } else if isCreditedType {
+            HHMMInputDurationEditor(title: "Gutschrift", seconds: creditedSecondsBinding, accent: tone.text)
+        } else {
+            let error = shiftValidationMessage
 
-    private var categoryAccent: Color {
-        settings.categoryColor(for: selectedType)
-    }
-
-    private var dayNumberLabel: String {
-        "\(Calendar.current.component(.day, from: selectedDate))"
-    }
-
-    private var weekdayLabel: String {
-        Self.weekdayFormatter.string(from: selectedDate)
-    }
-
-    private var monthYearLabel: String {
-        Self.monthYearFormatter.string(from: selectedDate)
-    }
-
-    private var dayEditorTitle: String {
-        (previewEntry != nil || hasExistingEntryForSelectedDate) ? "Tag bearbeiten" : "Tag hinzufügen"
-    }
-
-    private var crossesIntoNextDay: Bool {
-        shiftTimeRange?.crossesMidnight == true
-    }
-
-    private var dayEditorHeader: some View {
-        let geometry = PayScopeModalGeometry.sheet
-
-        return VStack(alignment: .leading, spacing: 13) {
-            HStack(alignment: .center, spacing: 12) {
-                Text(dayNumberLabel)
-                    .payScopeFont(size: 46, weight: .bold, relativeTo: .largeTitle)
-                    .monospacedDigit()
-                    .foregroundStyle(categoryAccent)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                    .payScopeNumericTransition(value: dayNumberLabel)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 7) {
-                    Text( selectedType.label)
-                        .font(.headline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.76)
-                        .payScopeTextTransition(value: selectedType)
-                    }.foregroundStyle(categoryAccent)
-
-
-                    
-                    Text(monthYearLabel)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.76)
-                            .payScopeTextTransition(value: monthYearLabel)
-
-                                            
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    HHMMMinuteInput(
+                        title: "Start",
+                        minuteOfDay: $startMinute,
+                        hasValue: $hasStartMinute,
+                        accent: tone.text,
+                        isInvalid: error != nil,
+                        onComplete: {
+                            // Correcting only the start must not pull focus away.
+                            if !hasEndMinute { endTimeFocusRequest += 1 }
+                        }
+                    )
+                    HHMMMinuteInput(
+                        title: shiftTimeRange?.crossesMidnight == true ? "Ende am Folgetag" : "Ende",
+                        minuteOfDay: $endMinute,
+                        hasValue: $hasEndMinute,
+                        accent: tone.text,
+                        isInvalid: error != nil,
+                        alignment: .trailing,
+                        focusRequest: endTimeFocusRequest
+                    )
                 }
 
-                Spacer(minLength: 12)
-
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(weekdayLabel)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.72)
-                        .payScopeTextTransition(value: weekdayLabel)
-
-                    Button {
-                        isDateEditorVisible = true
-                    } label: {
-                        Label("Bearbeiten", systemImage: "pencil")
-                            .font(.caption.weight(.semibold))
-                            .padding(.vertical, 8)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(categoryAccent)
-                    .accessibilityLabel("Datum bearbeiten")
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .payScopeText(15, .semibold, relativeTo: .subheadline)
+                        .foregroundStyle(Color.dayEditorError(for: colorScheme))
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-
-            if hasExistingEntryForSelectedDate {
-                Text("Für dieses Datum ist bereits ein Eintrag vorhanden. Du bearbeitest diesen Eintrag.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            categorySelectorRow
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 10)
-        .padding(.bottom, 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dayEditorSurface(accent: categoryAccent, cornerRadius: geometry.innerCornerRadius, tintOpacity: 0.045)
-        .padding(.horizontal, geometry.edgePadding)
-        .padding(.top, geometry.edgePadding)
     }
 
-    private var categorySelectorRow: some View {
-        GeometryReader { geometry in
-            let types = DayType.allCases
-            let segmentWidth = max(1, (geometry.size.width - 8) / CGFloat(types.count))
-            let selectedIndex = types.firstIndex(of: selectedType) ?? 0
+    /// Icons only; the colour of the head already says which one is active.
+    private func categorySlider(palette: CalendarPalette) -> some View {
+        let types = DayType.allCases
+        let inset: CGFloat = 4
+        let height: CGFloat = 52
+        let selectedIndex = types.firstIndex(of: selectedType) ?? 0
+        let tone = palette.tone(for: selectedType)
+
+        return GeometryReader { geometry in
+            let segmentWidth = max(1, (geometry.size.width - 2 * inset) / CGFloat(types.count))
 
             ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(categoryAccent.opacity(0.18))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(categoryAccent.opacity(0.35), lineWidth: 1)
-                    }
-                    .frame(width: segmentWidth, height: 42)
-                    .offset(x: 4 + CGFloat(selectedIndex) * segmentWidth)
+                Capsule()
+                    .fill(tone.fill)
+                    .frame(width: segmentWidth, height: height - 2 * inset)
+                    .offset(x: inset + CGFloat(selectedIndex) * segmentWidth)
                     .animation(reduceMotion ? nil : PayScopeMotion.quick, value: selectedType)
                     .allowsHitTesting(false)
 
@@ -523,10 +550,9 @@ struct DayEditorView: View {
                             selectCategory(type)
                         } label: {
                             Image(systemName: type.icon)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(categoryAccent.opacity(type == selectedType ? 1 : 0.55))
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 42)
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(type == selectedType ? tone.onFill : Color.primary.opacity(0.7))
+                                .frame(width: segmentWidth, height: height)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -534,28 +560,22 @@ struct DayEditorView: View {
                         .accessibilityAddTraits(type == selectedType ? .isSelected : [])
                     }
                 }
-                .padding(4)
+                .padding(.horizontal, inset)
             }
-            .background {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(categoryAccent.opacity(0.045))
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .stroke(categoryAccent.opacity(0.12), lineWidth: 1)
-                    .allowsHitTesting(false)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(Color.payScopeCard, in: Capsule())
+            .contentShape(Capsule())
             .simultaneousGesture(
                 DragGesture(minimumDistance: 12)
                     .onChanged { value in
                         guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                        let index = min(types.count - 1, max(0, Int(floor((value.location.x - 4) / segmentWidth))))
+                        let index = min(types.count - 1, max(0, Int(floor((value.location.x - inset) / segmentWidth))))
                         selectCategory(types[index])
                     }
             )
         }
-        .frame(height: 50)
+        .frame(height: height)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Kategorie")
     }
 
     private func selectCategory(_ type: DayType) {
@@ -564,279 +584,210 @@ struct DayEditorView: View {
         selectedType = type
     }
 
-    @ViewBuilder
-    private var shiftEditorContent: some View {
-        if usesManualDurationInput {
-            manualDurationPanel
-        } else if isCreditedType {
-            creditedDurationPanel
-        } else {
-            workTimePanel
-        }
-    }
-
-    private var workTimePanel: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: 6) {
-                timeEndpointColumn(
-                    title: "Start",
-                    minute: $startMinute,
-                    hasValue: $hasStartMinute,
-                    stackAlignment: .leading,
-                    frameAlignment: .leading,
-                    onComplete: {
-                        // Correcting only the start must not pull focus away.
-                        if !hasEndMinute { endTimeFocusRequest += 1 }
-                    }
-                )
-
-                VStack(spacing: 5) {
-                        Text(workDurationBadgeLabel + " h")
-                            .font(.system(.headline, design: .rounded).weight(.bold))
-                            .monospacedDigit()
-                            .foregroundStyle(categoryAccent)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.72)
-                            .payScopeNumericTransition(value: workDurationBadgeLabel)
-
-                    Image(systemName: "arrow.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                }
-                .frame(width: 50)
-
-                timeEndpointColumn(
-                    title: "Ende",
-                    minute: $endMinute,
-                    hasValue: $hasEndMinute,
-                    stackAlignment: .trailing,
-                    frameAlignment: .trailing,
-                    focusRequest: endTimeFocusRequest
-                )
-            }
-
-            breakEditorRow
-
-            if let error = shiftValidationMessage {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-            }
-        }
-        .neoPanel(accent: categoryAccent)
-    }
-
-    private func timeEndpointColumn(
-        title: String,
-        minute: Binding<Int>,
-        hasValue: Binding<Bool>,
-        stackAlignment: HorizontalAlignment,
-        frameAlignment: Alignment,
-        focusRequest: Int = 0,
-        onComplete: @escaping () -> Void = {}
-    ) -> some View {
-        VStack(alignment: stackAlignment, spacing: 7) {
-            Text(title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            HHMMMinuteInput(
-                minuteOfDay: minute,
-                hasValue: hasValue,
-                accent: categoryAccent,
-                isProminent: true,
-                focusRequest: focusRequest,
-                onComplete: onComplete
-            )
-        }
-        .frame(maxWidth: .infinity, alignment: frameAlignment)
-    }
-
-    private var breakEditorRow: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Image(systemName: "cup.and.saucer.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(categoryAccent)
-
-                Text("\(breakMinutes) min")
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .payScopeNumericTransition(value: breakMinutes)
-
-                Spacer()
-
-                Button {
-                    openBreakEditor()
-                } label: {
-                    Image(systemName: isBreakEditorVisible ? "xmark" : "pencil")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .dayEditorControl(accent: categoryAccent, cornerRadius: 12, tintOpacity: 0.07)
-                .accessibilityLabel(isBreakEditorVisible ? "Pausenbearbeitung schließen" : "Pause bearbeiten")
-            }
-
-            if isBreakEditorVisible {
-                breakAdjustmentControls
-                    .transition(PayScopeMotion.reveal(reduceMotion: reduceMotion))
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .dayEditorControl(accent: categoryAccent, cornerRadius: 16, tintOpacity: 0.045, isInteractive: false)
-    }
+    // MARK: Result
 
     @ViewBuilder
-    private var breakAdjustmentControls: some View {
-        ViewThatFits {
-            HStack(spacing: 6) {
-                breakAdjustmentButton(title: "-10", delta: -10)
-                breakAdjustmentButton(title: "-5", delta: -5)
-                breakAdjustmentButton(title: "-1", delta: -1)
-                automaticBreakButton
-                breakAdjustmentButton(title: "+1", delta: 1)
-                breakAdjustmentButton(title: "+5", delta: 5)
-                breakAdjustmentButton(title: "+10", delta: 10)
-            }
+    private func durationNote(palette: CalendarPalette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(durationNoteText)
+                .payScopeText(15, relativeTo: .subheadline)
+                .fixedSize(horizontal: false, vertical: true)
 
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4),
-                spacing: 6
-            ) {
-                breakAdjustmentButton(title: "-10", delta: -10)
-                breakAdjustmentButton(title: "-5", delta: -5)
-                breakAdjustmentButton(title: "-1", delta: -1)
-                automaticBreakButton
-                breakAdjustmentButton(title: "+1", delta: 1)
-                breakAdjustmentButton(title: "+5", delta: 5)
-                breakAdjustmentButton(title: "+10", delta: 10)
-            }
-        }
-    }
-
-    private var automaticBreakButton: some View {
-        Button("Auto") {
-            manualBreakOverrideMinutes = nil
-        }
-        .buttonStyle(.plain)
-        .font(.caption.weight(.semibold))
-        .frame(maxWidth: .infinity)
-        .frame(height: 34)
-        .dayEditorControl(accent: categoryAccent, cornerRadius: 11, tintOpacity: 0.055)
-    }
-
-    private var shortcutPanel: some View {
-        HStack(spacing: 8) {
-            ForEach(0..<3, id: \.self) { index in
+            if isCreditedType, creditedOverrideSeconds != nil {
                 Button {
-                    onShortcutTap(index: index)
+                    creditedOverrideSeconds = nil
                 } label: {
-                    Text(shortcutButtonLabel(for: index))
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.74)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 42)
+                    Label("Auf \(CalendarText.hours(creditedBaselineSeconds())) h zurücksetzen", systemImage: "arrow.counterclockwise")
+                        .payScopeText(16, .semibold)
+                        .foregroundStyle(palette.accent.text)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(categoryAccent)
-                .dayEditorControl(accent: categoryAccent, cornerRadius: 14, tintOpacity: 0.06)
+                .buttonStyle(PayScopePressButtonStyle(pressedScale: 1, pressedOpacity: 0.5))
+                .padding(.bottom, -10)
             }
         }
-        .neoPanel(accent: categoryAccent)
     }
 
-    private var manualDurationPanel: some View {
-        HStack(spacing: 14) {
-            Image(systemName: selectedType.icon)
-                .font(.title3.weight(.semibold))
-                .foregroundStyle(categoryAccent)
-                .frame(width: 30)
-
-            Text("Dauer")
-                .font(.headline.weight(.semibold))
-
-            Spacer(minLength: 8)
-
-            HHMMInputDurationEditor(
-                seconds: $manualWorkedSeconds,
-                accent: categoryAccent,
-                isProminent: true
-            )
+    private var durationNoteText: String {
+        if usesManualDurationInput { return "Zählt ohne Start, Ende und Pause." }
+        if creditedOverrideSeconds != nil {
+            return "Von Hand geändert. Berechnet wären \(CalendarText.hours(creditedBaselineSeconds())) h."
         }
-        .neoPanel(accent: categoryAccent)
+        return creditedComputationDescription
     }
 
-    private var creditedDurationPanel: some View {
+    private func resultRow(tone: CalendarPalette.Tone) -> some View {
         let metrics = currentPreviewMetrics
+        let payLabel = payShare < 1 ? "Lohn netto" : "Lohn"
+        let pay = isSaveValid
+            ? PayScopeFormatters.currencyString(cents: Int((Double(metrics.grossPayCents) * payShare).rounded()))
+            : "–"
 
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: selectedType.icon)
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(categoryAccent)
-                    .frame(width: 30)
-
-                Text(selectedType == .work ? selectedType.label : "Dauer")
-                    .font(.headline.weight(.semibold))
-                    .payScopeTextTransition(value: selectedType)
-
-                Spacer()
-            }
-
-            HStack(spacing: 12) {
-                if creditedOverrideSeconds != nil {
-                    HHMMInputDurationEditor(
-                        seconds: creditedOverrideBinding,
-                        accent: categoryAccent,
-                        isProminent: true
-                    )
-                } else {
-                    durationDisplayPill(PayScopeFormatters.hhmmString(seconds: metrics.netSeconds))
-                }
-
-                Spacer(minLength: 8)
-
-                Button {
-                    if creditedOverrideSeconds == nil {
-                        creditedOverrideSeconds = creditedBaselineSeconds()
-                    } else {
-                        creditedOverrideSeconds = nil
-                    }
-                } label: {
-                    HStack(spacing: 7) {
-                        Text(creditedOverrideSeconds == nil ? "Abweichung" : "Zurücksetzen")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.72)
-
-                        Image(systemName: creditedOverrideSeconds == nil ? "pencil" : "xmark")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .frame(minWidth: 112)
-                    .frame(height: 38)
-                    .padding(.horizontal, 10)
-                }
-                .buttonStyle(.plain)
-                .dayEditorControl(accent: categoryAccent, cornerRadius: 14, tintOpacity: 0.075)
-                .accessibilityLabel(creditedOverrideSeconds == nil ? "Dauer anpassen" : "Anpassung entfernen")
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            if selectedType == .work {
+                resultValue("Arbeitszeit", isSaveValid ? CalendarText.hours(metrics.netSeconds) + " h" : "–", tone: tone)
+                Spacer(minLength: 0)
+                resultValue(payLabel, pay, tone: tone, alignment: .trailing)
+            } else {
+                Text(payLabel)
+                    .payScopeText(17, .semibold)
+                    .foregroundStyle(tone.text)
+                Spacer(minLength: 0)
+                Text(pay)
+                    .payScopeText(22, .bold, relativeTo: .title2)
+                    .monospacedDigit()
             }
         }
-        .neoPanel(accent: categoryAccent)
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
     }
 
-    private func durationDisplayPill(_ value: String) -> some View {
-        Text(value)
-            .payScopeFont(size: 28, weight: .semibold, relativeTo: .title)
-            .monospacedDigit()
+    private func resultValue(
+        _ title: String,
+        _ value: String,
+        tone: CalendarPalette.Tone,
+        alignment: HorizontalAlignment = .leading
+    ) -> some View {
+        VStack(alignment: alignment, spacing: 0) {
+            Text(title)
+                .payScopeText(14, .semibold, relativeTo: .subheadline)
+                .foregroundStyle(tone.text)
+            Text(value)
+                .payScopeText(22, .bold, relativeTo: .title2)
+                .monospacedDigit()
+                .minimumScaleFactor(0.7)
+                .payScopeNumericTransition(value: value)
+        }
+    }
+
+    // MARK: Templates and break
+
+    private func templateSection(palette: CalendarPalette) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Vorlage")
+                .payScopeText(17, .semibold)
+                .accessibilityAddTraits(.isHeader)
+
+            HStack(spacing: 8) {
+                ForEach(0..<3, id: \.self) { index in
+                    templateButton(index: index, palette: palette)
+                }
+            }
+        }
+    }
+
+    private func templateButton(index: Int, palette: CalendarPalette) -> some View {
+        let isSelected = isShortcutActive(at: index)
+
+        return Button {
+            onShortcutTap(index: index)
+        } label: {
+            VStack(spacing: 0) {
+                Text(shortcutTitle(for: index))
+                    .payScopeText(15, .semibold, relativeTo: .subheadline)
+                    .foregroundStyle(isSelected ? palette.accent.text : Color.primary)
+                Text(shortcutDetail(for: index))
+                    .payScopeText(13, relativeTo: .footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
             .lineLimit(1)
-            .minimumScaleFactor(0.76)
-            .payScopeNumericTransition(value: value)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .dayEditorControl(accent: categoryAccent, cornerRadius: 16, tintOpacity: 0.08, isInteractive: false)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 52)
+            .background(Color.payScopeField, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(palette.accent.fill, lineWidth: 2)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(PayScopePressButtonStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    private func breakSection(palette: CalendarPalette) -> some View {
+        VStack(spacing: 12) {
+            Button(action: openBreakEditor) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Pause")
+                            .payScopeText(17, .semibold)
+                        Text(breakNote)
+                            .payScopeText(14, relativeTo: .subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Text(hasValidShiftRange ? "\(breakMinutes) min" : "–")
+                        .payScopeText(20, .semibold, relativeTo: .title3)
+                        .monospacedDigit()
+                        .payScopeNumericTransition(value: breakMinutes)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isBreakEditorVisible ? 180 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PayScopePressButtonStyle(pressedScale: 1, pressedOpacity: 0.5))
+            .disabled(!hasValidShiftRange)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint(isBreakEditorVisible ? "Schließt die Pausenbearbeitung" : "Öffnet die Pausenbearbeitung")
+
+            if isBreakEditorVisible, hasValidShiftRange {
+                breakAdjustmentControls(palette: palette)
+                    .padding(.horizontal, -4)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(Color.payScopeField, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var breakNote: String {
+        guard hasValidShiftRange else { return "wird automatisch berechnet" }
+        guard manualBreakOverrideMinutes != nil else { return "automatisch" }
+        return "von Hand, automatisch wären \(automaticBreakBaseMinutes(for: totalGrossMinutes)) min"
+    }
+
+    private func breakAdjustmentControls(palette: CalendarPalette) -> some View {
+        HStack(spacing: 5) {
+            ForEach([-10, -5, -1], id: \.self) { breakAdjustmentButton(delta: $0) }
+            Button {
+                manualBreakOverrideMinutes = nil
+            } label: {
+                breakChip("Auto", foreground: palette.accent.text)
+            }
+            .accessibilityLabel("Pause automatisch berechnen")
+            ForEach([1, 5, 10], id: \.self) { breakAdjustmentButton(delta: $0) }
+        }
+        .buttonStyle(PayScopePressButtonStyle())
+    }
+
+    private func breakAdjustmentButton(delta: Int) -> some View {
+        Button {
+            adjustBreak(by: delta)
+        } label: {
+            breakChip(delta < 0 ? "−\(-delta)" : "+\(delta)", foreground: .primary)
+        }
+        .accessibilityLabel(delta < 0 ? "\(-delta) Minuten weniger" : "\(delta) Minuten mehr")
+    }
+
+    private func breakChip(_ title: String, foreground: Color) -> some View {
+        Text(title)
+            .payScopeText(15, .semibold, relativeTo: .subheadline)
+            .monospacedDigit()
+            .foregroundStyle(foreground)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(Color.payScopeCard, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .contentShape(Rectangle())
     }
 
     private var currentPreviewMetrics: DayEditorPreviewMetrics {
@@ -868,19 +819,6 @@ struct DayEditorView: View {
         shiftTimeRange?.durationMinutes ?? 0
     }
 
-    private var workDurationBadgeLabel: String {
-        guard totalGrossMinutes > 0 else { return "--:--" }
-        return PayScopeFormatters.hhmmString(seconds: workDurationBadgeSeconds)
-    }
-
-    private var workDurationBadgeSeconds: Int {
-        service.calendarHoursSeconds(
-            for: previewDayEntry,
-            computedSeconds: currentPreviewMetrics.netSeconds,
-            breakMode: settings.effectiveCalendarHoursBreakMode
-        )
-    }
-
     private var hasCompleteShiftTime: Bool {
         hasStartMinute && hasEndMinute
     }
@@ -895,32 +833,6 @@ struct DayEditorView: View {
             startMinute: ShiftTimeRange.normalizedClockMinute(startMinute),
             endClockMinute: endMinute
         )
-    }
-
-    private var timelinePreviewSegments: [EditableSegment] {
-        guard let range = shiftTimeRange else { return [] }
-
-        if range.crossesMidnight {
-            var segments = [
-                EditableSegment(startMinute: range.startMinute, endMinute: ShiftTimeRange.minutesPerDay)
-            ]
-
-            if range.endMinuteOffset > ShiftTimeRange.minutesPerDay {
-                segments.append(
-                    EditableSegment(
-                        startMinute: 0,
-                        endMinute: range.endClockMinute,
-                        isNextDay: true
-                    )
-                )
-            }
-
-            return segments
-        }
-
-        return [
-            EditableSegment(startMinute: range.startMinute, endMinute: range.endMinuteOffset)
-        ]
     }
 
     private var isCreditedType: Bool {
@@ -1044,38 +956,6 @@ struct DayEditorView: View {
         )
     }
 
-    private func metricBadge(title: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.system(.footnote, design: .monospaced).weight(.bold))
-                .payScopeNumericTransition(value: value)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .payScopeSurface(accent: settings.themeAccent.color, cornerRadius: 12, emphasis: 0.2)
-    }
-
-    private func segmentDataChip(title: String, value: String) -> some View {
-        HStack(spacing: 6) {
-            Text(title.uppercased())
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption.weight(.semibold))
-                .payScopeNumericTransition(value: value)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            Capsule(style: .continuous)
-                .fill(settings.themeAccent.color.opacity(0.12))
-        )
-    }
-
     private var isSaveValid: Bool {
         if isCreditedType { return true }
         if usesManualDurationInput { return manualWorkedSeconds > 0 }
@@ -1090,13 +970,6 @@ struct DayEditorView: View {
         let gross = totalGrossSeconds
         if breakMinutes * 60 > gross { return "Pause ist länger als die gesamte Dauer." }
         return nil
-    }
-
-    private var selectedDayBinding: Binding<Date> {
-        Binding(
-            get: { selectedDate },
-            set: { requestDateChange(to: $0) }
-        )
     }
 
     private func isImportedHoliday(_ date: Date) -> Bool {
@@ -1490,10 +1363,16 @@ struct DayEditorView: View {
         rebuildEntryCaches()
     }
 
-    private var creditedOverrideBinding: Binding<Int> {
+    /// Shows the calculated credit; typing a different one overrides it.
+    private var creditedSecondsBinding: Binding<Int> {
         Binding(
-            get: { max(0, creditedOverrideSeconds ?? 0) },
-            set: { creditedOverrideSeconds = max(0, $0) }
+            get: { max(0, creditedOverrideSeconds ?? currentPreviewMetrics.netSeconds) },
+            set: { newValue in
+                // The field only knows whole minutes, the calculation also seconds.
+                let shown = creditedOverrideSeconds ?? currentPreviewMetrics.netSeconds
+                guard newValue / 60 != shown / 60 else { return }
+                creditedOverrideSeconds = newValue / 60 == creditedBaselineSeconds() / 60 ? nil : max(0, newValue)
+            }
         )
     }
 
@@ -1546,29 +1425,26 @@ struct DayEditorView: View {
     private var shortcutEditorSheet: some View {
         NavigationStack {
             VStack(spacing: 16) {
-                HStack(spacing: 8) {
-                    Text("Start")
-                        .font(.subheadline.weight(.semibold))
-                    HHMMMinuteInput(minuteOfDay: $shortcutDraftStartMinute, accent: settings.themeAccent.color)
+                HStack(spacing: 10) {
+                    HHMMMinuteInput(title: "Start", minuteOfDay: $shortcutDraftStartMinute, accent: settings.themeAccent.color, fill: .payScopeField)
+                    HHMMMinuteInput(title: "Ende", minuteOfDay: $shortcutDraftEndMinute, accent: settings.themeAccent.color, fill: .payScopeField, alignment: .trailing)
                 }
 
-                HStack(spacing: 8) {
-                    Text("Ende")
-                        .font(.subheadline.weight(.semibold))
-                    HHMMMinuteInput(minuteOfDay: $shortcutDraftEndMinute, accent: settings.themeAccent.color)
-                }
-
-                Button("Shortcut speichern") {
+                Button {
                     saveShortcutDraft()
+                } label: {
+                    Text("Vorlage speichern")
+                        .payScopeText(17, .semibold)
+                        .frame(maxWidth: .infinity, minHeight: 36)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
                 .tint(settings.themeAccent.color)
-                .frame(maxWidth: .infinity)
 
                 Spacer()
             }
             .padding(16)
-            .navigationTitle("Schicht speichern")
+            .navigationTitle("Neue Vorlage")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -1578,7 +1454,8 @@ struct DayEditorView: View {
                 }
             }
         }
-        .presentationDetents([.height(280)])
+        .presentationDetents([.height(260)])
+        .presentationBackground(Color.payScopeCard)
     }
 
     private func onShortcutTap(index: Int) {
@@ -1620,15 +1497,26 @@ struct DayEditorView: View {
         editingShortcutIndex = nil
     }
 
-    private func shortcutButtonLabel(for index: Int) -> String {
+    private func shortcutTitle(for index: Int) -> String {
         let customName = shortcutName(for: index).trimmingCharacters(in: .whitespacesAndNewlines)
-        if !customName.isEmpty {
-            return customName
+        return customName.isEmpty ? "Vorlage \(index + 1)" : customName
+    }
+
+    private func shortcutDetail(for index: Int) -> String {
+        guard let shortcut = shiftShortcut(at: index).map(clampedShortcut) else { return "Festlegen" }
+        switch shortcut.dayType ?? .work {
+        case .work: return shortcut.displayRange.replacingOccurrences(of: "-", with: "–")
+        case .manual: return CalendarText.hours(shortcut.manualWorkedSeconds ?? 0) + " h"
+        case let type: return type.label
         }
-        guard let shortcut = shiftShortcut(at: index) else {
-            return "S\(index + 1) speichern"
-        }
-        return clampedShortcut(shortcut).displayRange
+    }
+
+    private func isShortcutActive(at index: Int) -> Bool {
+        guard selectedType == .work, hasCompleteShiftTime,
+              let shortcut = shiftShortcut(at: index).map(clampedShortcut),
+              (shortcut.dayType ?? .work) == .work,
+              shortcut.startMinute == startMinute, shortcut.endClockMinute == endMinute else { return false }
+        return shortcut.isRichTemplate ? shortcut.breakMinutes == breakMinutes : manualBreakOverrideMinutes == nil
     }
 
     private func shortcutName(for index: Int) -> String {
@@ -1775,35 +1663,6 @@ struct DayEditorView: View {
         return clampedShortcut(defaults[min(max(index, 0), defaults.count - 1)])
     }
 
-    private var shiftCategoryMenu: some View {
-        Menu {
-            ForEach(DayType.allCases) { type in
-                Button {
-                    if selectedType != type {
-                        categoryFeedbackTrigger += 1
-                    }
-                    selectedType = type
-                } label: {
-                    HStack {
-                        Label(type.label, systemImage: type.icon)
-                        Spacer()
-                        if type == selectedType {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                }
-            }
-        } label: {
-            Label(selectedType.label, systemImage: selectedType.icon)
-                .font(.subheadline.weight(.semibold))
-                .frame(minWidth: 118, alignment: .trailing)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .dayEditorControl(accent: settings.categoryColor(for: selectedType), cornerRadius: 14, tintOpacity: 0.1)
-        }
-        .foregroundStyle(settings.categoryColor(for: selectedType))
-    }
-
     private func automaticBreakBaseMinutes(for grossMinutes: Int) -> Int {
         let sixHoursWithTolerance = 6 * 60 + 15
         let nineHoursWithTolerance = 9 * 60 + 15
@@ -1844,17 +1703,6 @@ struct DayEditorView: View {
         manualBreakOverrideMinutes = (clampedValue == autoValue) ? nil : clampedValue
     }
 
-    private func breakAdjustmentButton(title: String, delta: Int) -> some View {
-        Button(title) {
-            adjustBreak(by: delta)
-        }
-        .buttonStyle(.plain)
-        .font(.caption.weight(.semibold))
-        .frame(maxWidth: .infinity)
-        .frame(height: 34)
-        .dayEditorControl(accent: categoryAccent, cornerRadius: 11, tintOpacity: 0.055)
-    }
-
     private var breakMinutes: Int {
         guard selectedType == .work else { return 0 }
         let grossMinutes = totalGrossMinutes
@@ -1865,86 +1713,84 @@ struct DayEditorView: View {
     }
 }
 
-private struct ShiftDatePickerSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @Binding var selection: Date
-    let accent: Color
-    @State private var draft: Date
-    @State private var month: Date
+/// Month to pick the day of the entry from; dots mark days that have one.
+private struct DayEditorCalendar: View {
+    let selection: Date
+    let palette: CalendarPalette
+    let storedTypes: (DateInterval) -> [Date: DayType]
+    let onPick: (Date) -> Void
 
-    private var calendar: Calendar {
+    @State private var month: Date
+    @State private var types: [Date: DayType] = [:]
+
+    private let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.locale = Locale(identifier: "de_DE")
         calendar.firstWeekday = 2
         return calendar
+    }()
+
+    init(
+        selection: Date,
+        palette: CalendarPalette,
+        storedTypes: @escaping (DateInterval) -> [Date: DayType],
+        onPick: @escaping (Date) -> Void
+    ) {
+        self.selection = selection
+        self.palette = palette
+        self.storedTypes = storedTypes
+        self.onPick = onPick
+        _month = State(initialValue: selection.startOfMonthLocal())
     }
 
-    init(selection: Binding<Date>, accent: Color) {
-        _selection = selection
-        self.accent = accent
-        _draft = State(initialValue: selection.wrappedValue)
-        let calendar = Calendar(identifier: .gregorian)
-        _month = State(initialValue: calendar.dateInterval(of: .month, for: Date())!.start)
-    }
-
-    private var leadingDays: Int {
-        (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
+    private var days: [Date?] {
+        let leading = (calendar.component(.weekday, from: month) - calendar.firstWeekday + 7) % 7
+        let count = calendar.range(of: .day, in: .month, for: month)?.count ?? 0
+        return Array(repeating: nil, count: leading)
+            + (0..<count).map { calendar.date(byAdding: .day, value: $0, to: month) }
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    HStack {
-                        monthButton(offset: -1, symbol: "chevron.left", label: "Vorheriger Monat")
-                        Spacer()
-                        Text(month.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "de_DE"))))
-                            .font(.headline)
-                        Spacer()
-                        monthButton(offset: 1, symbol: "chevron.right", label: "Nächster Monat")
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(spacing: 4) {
+                HStack(spacing: 0) {
+                    Text(month.formatted(.dateTime.month(.wide).year().locale(Locale(identifier: "de_DE"))))
+                        .payScopeText(17, .semibold)
+                        .padding(.leading, 8)
+                    Spacer()
+                    monthButton(offset: -1, symbol: "chevron.left", label: "Vorheriger Monat")
+                    monthButton(offset: 1, symbol: "chevron.right", label: "Nächster Monat")
+                }
 
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 6) {
-                        ForEach(["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"], id: \.self) { day in
-                            Text(day)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity)
-                        }
-                        ForEach(0..<42, id: \.self) { index in
-                            let day = index - leadingDays + 1
-                            if let range = calendar.range(of: .day, in: .month, for: month), range.contains(day),
-                               let date = calendar.date(byAdding: .day, value: day - 1, to: month) {
-                                dayButton(date)
-                            } else {
-                                Color.clear.frame(height: 44)
-                                    .accessibilityHidden(true)
-                            }
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 7), spacing: 0) {
+                    ForEach(["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"], id: \.self) { day in
+                        Text(day)
+                            .payScopeText(13, .semibold, relativeTo: .footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 24)
+                            .accessibilityHidden(true)
+                    }
+                    ForEach(Array(days.enumerated()), id: \.offset) { _, day in
+                        if let day {
+                            dayButton(day)
+                        } else {
+                            Color.clear.accessibilityHidden(true)
                         }
                     }
                 }
-                .padding(20)
             }
-            .navigationTitle("Datum auswählen")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("Abbrechen")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        selection = calendar.startOfDay(for: draft)
-                        dismiss()
-                    } label: { Image(systemName: "checkmark") }
-                    .accessibilityLabel("Datum übernehmen")
-                }
-            }
+            .padding(8)
+            .background(Color.payScopeCard, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+
+            Text("Punkte zeigen Tage mit Eintrag. Tippst du einen an, öffnet sich dieser Eintrag.")
+                .payScopeText(14, relativeTo: .subheadline)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .tint(accent)
-        .dayEditorSheetSurface()
-        .presentationDetents([.height(480), .large])
-        .presentationDragIndicator(.visible)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .onChange(of: month, initial: true) { _, month in
+            guard let interval = calendar.dateInterval(of: .month, for: month) else { return }
+            types = storedTypes(interval)
+        }
     }
 
     private func monthButton(offset: Int, symbol: String, label: String) -> some View {
@@ -1954,227 +1800,132 @@ private struct ShiftDatePickerSheet: View {
             }
         } label: {
             Image(systemName: symbol)
-                .font(.body.weight(.semibold))
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(palette.accent.text)
                 .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
     private func dayButton(_ date: Date) -> some View {
-        let selected = calendar.isDate(date, inSameDayAs: draft)
-        let today = calendar.isDateInToday(date)
+        let isSelected = calendar.isDate(date, inSameDayAs: selection)
+        let isToday = calendar.isDateInToday(date)
+        let type = types[date.startOfDayLocal()]
+
         return Button {
-            draft = date
+            onPick(date)
         } label: {
             Text("\(calendar.component(.day, from: date))")
-                .font(.body.weight(selected || today ? .bold : .regular))
-                .foregroundStyle(selected ? Color.white : today ? accent : Color.primary)
-                .frame(width: 40, height: 40)
-                .background(selected ? accent : Color.clear, in: Circle())
-                .overlay {
-                    Circle().strokeBorder(today ? accent : Color.clear, lineWidth: 2)
-                        .padding(selected ? -3 : 0)
+                .payScopeText(17, isSelected || isToday ? .bold : .regular)
+                .monospacedDigit()
+                .foregroundStyle(isSelected ? palette.accent.onFill : isToday ? palette.accent.text : Color.primary)
+                .frame(width: 36, height: 36)
+                .background(isSelected ? palette.accent.fill : Color.clear, in: Circle())
+                .frame(maxWidth: .infinity, minHeight: 46, alignment: .top)
+                .overlay(alignment: .bottom) {
+                    if let type {
+                        Circle()
+                            .fill(palette.tone(for: type).fill)
+                            .frame(width: 5, height: 5)
+                            .padding(.bottom, 2)
+                    }
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(date.formatted(.dateTime.weekday(.wide).day().month(.wide).year().locale(Locale(identifier: "de_DE"))))
-        .accessibilityValue(today ? "Heute" : "")
-        .accessibilityAddTraits(selected ? [.isSelected] : [])
+        .accessibilityValue([isToday ? "Heute" : nil, type?.label].compactMap(\.self).joined(separator: ", "))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
-private struct DayEditorSurfaceStyle: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
+/// Opaque version of a category tint, so scrolled content never shines through.
+private struct DayEditorHeadSurface: View {
+    let tint: Color
 
-    let accent: Color
-    let cornerRadius: CGFloat
-    let tintOpacity: Double
-    let shadowOpacity: Double
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let base = colorScheme == .light ? Color.white.opacity(0.86) : Color(.secondarySystemBackground).opacity(0.62)
-
-        content
-            .background(
-                shape
-                    .fill(base)
-                    .overlay(shape.fill(accent.opacity(tintOpacity)))
-            )
-            .overlay(
-                shape
-                    .stroke(.white.opacity(colorScheme == .light ? 0.32 : 0.2), lineWidth: 0.8)
-                    .allowsHitTesting(false)
-            )
-            .overlay(
-                shape
-                    .stroke(accent.opacity(tintOpacity * 2.7), lineWidth: 1)
-                    .allowsHitTesting(false)
-            )
-            .shadow(color: .black.opacity(shadowOpacity), radius: 5, x: 0, y: 3)
-    }
-}
-
-private struct DayEditorControlStyle: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
-    let accent: Color
-    let cornerRadius: CGFloat
-    let tintOpacity: Double
-    let isInteractive: Bool
-
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let base = colorScheme == .light ? Color.white.opacity(isInteractive ? 0.68 : 0.58) : Color(.tertiarySystemBackground).opacity(isInteractive ? 0.46 : 0.36)
-
-        content
-            .background(
-                shape
-                    .fill(base)
-                    .overlay(shape.fill(accent.opacity(tintOpacity)))
-            )
-            .overlay(
-                shape
-                    .stroke(accent.opacity(tintOpacity * 1.8), lineWidth: 0.7)
-                    .allowsHitTesting(false)
-            )
-    }
-}
-
-private struct NeoPanelStyle: ViewModifier {
-    let accent: Color
-    let glow: Bool
-
-    func body(content: Content) -> some View {
-        let geometry = PayScopeModalGeometry.sheet
-
-        content
-            .padding(geometry.edgePadding)
-            .modifier(
-                DayEditorSurfaceStyle(
-                    accent: accent,
-                    cornerRadius: geometry.innerCornerRadius,
-                    tintOpacity: glow ? 0.095 : 0.045,
-                    shadowOpacity: glow ? 0.055 : 0.035
-                )
-            )
-    }
-}
-
-private extension View {
-    func dayEditorSurface(
-        accent: Color,
-        cornerRadius: CGFloat,
-        tintOpacity: Double,
-        shadowOpacity: Double = 0.035
-    ) -> some View {
-        modifier(
-            DayEditorSurfaceStyle(
-                accent: accent,
-                cornerRadius: cornerRadius,
-                tintOpacity: tintOpacity,
-                shadowOpacity: shadowOpacity
-            )
-        )
-    }
-
-    func dayEditorControl(
-        accent: Color,
-        cornerRadius: CGFloat = 16,
-        tintOpacity: Double = 0.12,
-        isInteractive: Bool = true
-    ) -> some View {
-        modifier(
-            DayEditorControlStyle(
-                accent: accent,
-                cornerRadius: cornerRadius,
-                tintOpacity: tintOpacity,
-                isInteractive: isInteractive
-            )
-        )
-    }
-
-    func neoPanel(accent: Color, glow: Bool = false) -> some View {
-        modifier(NeoPanelStyle(accent: accent, glow: glow))
-    }
-
-    func editorTimeInput(
-        accent: Color,
-        width: CGFloat,
-        font: Font = .system(.subheadline, design: .rounded).weight(.semibold),
-        verticalPadding: CGFloat = 7,
-        cornerRadius: CGFloat = 10,
-        tintOpacity: Double = 0.1
-    ) -> some View {
-        modifier(
-            EditorTimeInputStyle(
-                accent: accent,
-                width: width,
-                font: font,
-                verticalPadding: verticalPadding,
-                cornerRadius: cornerRadius,
-                tintOpacity: tintOpacity
-            )
-        )
-    }
-
-    func dayEditorSheetSurface() -> some View {
-        let geometry = PayScopeModalGeometry.sheet
-
-        return scrollContentBackground(.hidden)
-            .background(Color.clear)
-            .presentationBackground(Color.clear)
-            .presentationCornerRadius(geometry.outerCornerRadius)
-    }
-}
-
-private struct EditorTimeInputStyle: ViewModifier {
-    let accent: Color
-    let width: CGFloat
-    let font: Font
-    let verticalPadding: CGFloat
-    let cornerRadius: CGFloat
-    let tintOpacity: Double
-
-    func body(content: Content) -> some View {
-        content
-            .font(font)
-            .frame(width: width)
-            .padding(.vertical, verticalPadding)
-            .dayEditorControl(accent: accent, cornerRadius: cornerRadius, tintOpacity: tintOpacity)
-    }
-}
-
-private struct EditableSegment: Identifiable {
-    let id: String
-    var startMinute: Int
-    var endMinute: Int
-    var isNextDay: Bool
-
-    init(startMinute: Int, endMinute: Int, isNextDay: Bool = false) {
-        self.id = "\(startMinute)-\(endMinute)-\(isNextDay)"
-        self.startMinute = startMinute
-        self.endMinute = endMinute
-        self.isNextDay = isNextDay
-    }
-
-    var validationMessage: String? {
-        if endMinute <= startMinute {
-            return "Ende muss nach Start liegen."
+    var body: some View {
+        ZStack {
+            Color.payScopeCard
+            tint
         }
-        return nil
     }
+}
 
-    var grossDurationMinutes: Int {
-        max(0, endMinute - startMinute)
+/// White field with its label above the large digits. The whole card is the
+/// tap target, not only the digits.
+private struct DayEditorFieldCard<Digits: View>: View {
+    let title: String
+    let accent: Color
+    let fill: Color
+    let isFocused: Bool
+    var alignment: HorizontalAlignment = .leading
+    let onTap: () -> Void
+    @ViewBuilder let digits: Digits
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: 0) {
+            Text(title)
+                .payScopeText(14, .semibold, relativeTo: .subheadline)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            HStack(spacing: 0) { digits }
+                // Two fields share the row, so the digits stop growing here.
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .padding(alignment == .trailing ? .trailing : .leading, -2)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: Alignment(horizontal: alignment, vertical: .center))
+        .background(fill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(accent, lineWidth: 2)
+                .opacity(isFocused ? 1 : 0)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .onTapGesture(perform: onTap)
     }
+}
 
-    var durationLabel: String {
-        let h = grossDurationMinutes / 60
-        let m = grossDurationMinutes % 60
-        return String(format: "%02d:%02d h", h, m)
+private extension Color {
+    static func dayEditorError(for colorScheme: ColorScheme) -> Color {
+        Color.red.mix(with: colorScheme == .dark ? .white : .black, by: 0.25)
+    }
+}
+
+private struct DayEditorDigits: View {
+    @ScaledMetric(relativeTo: .largeTitle) private var width: CGFloat = 52
+
+    let label: String
+    @Binding var text: String
+    var color: Color = .primary
+
+    var body: some View {
+        TextField(label, text: $text, prompt: Text("--").foregroundStyle(.tertiary))
+            .keyboardType(.numberPad)
+            .payScopeText(36, .bold, relativeTo: .largeTitle)
+            .monospacedDigit()
+            .foregroundStyle(color)
+            .multilineTextAlignment(.center)
+            .frame(width: width)
+            .accessibilityLabel(label)
+    }
+}
+
+private struct DayEditorDigitText: View {
+    let text: String
+    var color: Color = .primary
+
+    var body: some View {
+        Text(text)
+            .payScopeText(36, .bold, relativeTo: .largeTitle)
+            .foregroundStyle(color)
+            .fixedSize()
+            .accessibilityHidden(true)
     }
 }
 
@@ -2297,222 +2048,21 @@ private struct ShiftShortcutSegment: Codable, Equatable {
     let endMinute: Int
 }
 
-private struct MultiSegmentTimelinePreview: View {
-    let segments: [EditableSegment]
-    let accent: Color
-    let bounds: ClosedRange<Int>
-
-    private var labelTickMinutes: [Int] {
-        makeTicks(step: 120)
-    }
-
-    private var hourTickMinutes: [Int] {
-        makeTicks(step: 60)
-    }
-
-    private var dashedTickMinutes: [Int] {
-        hourTickMinutes.filter { $0 != bounds.lowerBound && $0 != bounds.upperBound }
-    }
-
-    private func makeTicks(step: Int) -> [Int] {
-        var ticks: [Int] = [bounds.lowerBound]
-        var current = ((bounds.lowerBound + step - 1) / step) * step
-        while current < bounds.upperBound {
-            if current > bounds.lowerBound {
-                ticks.append(current)
-            }
-            current += step
-        }
-        if ticks.last != bounds.upperBound {
-            ticks.append(bounds.upperBound)
-        }
-        return ticks
-    }
-
-    private var useMinutePrecision: Bool {
-        bounds.lowerBound % 60 != 0 || bounds.upperBound % 60 != 0 || labelTickMinutes.contains { $0 % 60 != 0 }
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            let width = max(CGFloat(1), geo.size.width)
-
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(segments.isEmpty ? accent.opacity(0.08) : accent.opacity(0.06))
-                    .frame(height: 22)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8)
-                            .stroke(accent.opacity(0.12), lineWidth: 0.5)
-                    )
-                    .allowsHitTesting(false)
-
-                ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                    let segmentStartX = x(for: segment.startMinute, width: width)
-                    let segmentEndX = x(for: segment.endMinute, width: width)
-                    let segmentWidth = max(2, segmentEndX - segmentStartX)
-
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(segment.isNextDay ? accent.opacity(0.42) : accent.opacity(0.72))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(accent.opacity(segment.isNextDay ? 0.24 : 0.35), lineWidth: 1)
-                        )
-                        .overlay {
-                            if segment.isNextDay, segmentWidth >= 28 {
-                                Text("+1")
-                                    .font(.caption2.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(accent)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(Color(.systemBackground).opacity(0.72))
-                                    )
-                            }
-                        }
-                        .frame(
-                            width: segmentWidth,
-                            height: 22
-                        )
-                        .offset(x: segmentStartX)
-                        .allowsHitTesting(false)
-                }
-
-                ForEach(Array(dashedTickMinutes.enumerated()), id: \.offset) { _, tick in
-                    Path { path in
-                        let xPosition = x(for: tick, width: width)
-                        path.move(to: CGPoint(x: xPosition, y: 2))
-                        path.addLine(to: CGPoint(x: xPosition, y: 20))
-                    }
-                    .stroke(Color(.separator).opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [2, 3]))
-                    .allowsHitTesting(false)
-                }
-            }
-        }
-        .frame(height: 24)
-
-        GeometryReader { geo in
-            let width = max(CGFloat(1), geo.size.width)
-            let labels = visibleTicks(for: width)
-
-            ZStack(alignment: .leading) {
-                ForEach(labels, id: \.self) { tick in
-                    Text(formatMinute(tick))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .frame(width: labelWidth, alignment: .center)
-                        .position(x: labelCenterX(for: tick, width: width), y: 7)
-                }
-            }
-        }
-        .frame(height: 10)
-        .padding(.top, -2)
-    }
-
-    private var labelWidth: CGFloat {
-        useMinutePrecision ? 42 : 36
-    }
-
-    private func visibleTicks(for width: CGFloat) -> [Int] {
-        guard labelTickMinutes.count > 2 else { return labelTickMinutes }
-
-        let minSpacing = labelWidth + 4
-        var visible: [Int] = []
-        let first = labelTickMinutes.first ?? bounds.lowerBound
-        let last = labelTickMinutes.last ?? bounds.upperBound
-
-        visible.append(first)
-        var lastX = x(for: first, width: width)
-        let lastTickX = x(for: last, width: width)
-
-        for tick in labelTickMinutes.dropFirst().dropLast() {
-            let currentX = x(for: tick, width: width)
-            if currentX - lastX >= minSpacing && lastTickX - currentX >= (labelWidth / 2) {
-                visible.append(tick)
-                lastX = currentX
-            }
-        }
-
-        if visible.last != last {
-            visible.append(last)
-        }
-        return visible
-    }
-
-    private func labelCenterX(for minute: Int, width: CGFloat) -> CGFloat {
-        let center = x(for: minute, width: width)
-        let half = labelWidth / 2
-        return min(max(half, center), max(half, width - half))
-    }
-
-    private func x(for minute: Int, width: CGFloat) -> CGFloat {
-        let clamped = max(bounds.lowerBound, min(bounds.upperBound, minute))
-        let span = max(1, bounds.upperBound - bounds.lowerBound)
-        return width * CGFloat(clamped - bounds.lowerBound) / CGFloat(span)
-    }
-
-    private func formatMinute(_ minute: Int) -> String {
-        let clockMinute = ShiftTimeRange.normalizedClockMinute(minute)
-        let h = clockMinute / 60
-        let m = clockMinute % 60
-        if useMinutePrecision {
-            return String(format: "%02d:%02d", h, m)
-        }
-        return String(format: "%02d:00", h)
-    }
-}
-
-private struct ManualDurationEditor: View {
-    @Binding var seconds: Int
-    let accent: Color
-    @State private var hours: Int = 0
-    @State private var minutes: Int = 0
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Stepper(value: $hours, in: 0...24, step: 1) {
-                Text("\(hours) h")
-                    .font(.subheadline.weight(.semibold))
-            }
-            .onChange(of: hours) { _, _ in sync() }
-            Stepper(value: $minutes, in: 0...59, step: 1) {
-                Text("\(minutes) m")
-                    .font(.subheadline.weight(.semibold))
-            }
-            .onChange(of: minutes) { _, _ in sync() }
-        }
-        .onAppear { split() }
-        .onChange(of: seconds) { _, _ in split() }
-    }
-
-    private func sync() {
-        let nextSeconds = max(0, hours * 3600 + minutes * 60)
-        if seconds != nextSeconds {
-            seconds = nextSeconds
-        }
-    }
-
-    private func split() {
-        let s = max(0, seconds)
-        let nextHours = s / 3600
-        let nextMinutes = (s % 3600) / 60
-        if hours != nextHours { hours = nextHours }
-        if minutes != nextMinutes { minutes = nextMinutes }
-    }
-}
-
 private struct HHMMMinuteInput: View {
+    let title: String
     @Binding var minuteOfDay: Int
     private var hasValue: Binding<Bool>?
     let accent: Color
-    let isProminent: Bool
+    let fill: Color
+    let isInvalid: Bool
+    /// The end mirrors the start: label and digits sit on the right.
+    let alignment: HorizontalAlignment
     /// Increasing this moves the keyboard to the hour field.
     private var focusRequest = 0
     /// Called once the user has typed the last digit.
     private var onComplete: () -> Void = {}
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var hourText = ""
     @State private var minuteText = ""
     @FocusState private var focusedField: Field?
@@ -2522,63 +2072,47 @@ private struct HHMMMinuteInput: View {
         case minute
     }
 
-    init(minuteOfDay: Binding<Int>, accent: Color, isProminent: Bool = false) {
-        self._minuteOfDay = minuteOfDay
-        self.hasValue = nil
-        self.accent = accent
-        self.isProminent = isProminent
-    }
-
     init(
+        title: String,
         minuteOfDay: Binding<Int>,
-        hasValue: Binding<Bool>,
+        hasValue: Binding<Bool>? = nil,
         accent: Color,
-        isProminent: Bool = false,
+        fill: Color = .payScopeCard,
+        isInvalid: Bool = false,
+        alignment: HorizontalAlignment = .leading,
         focusRequest: Int = 0,
         onComplete: @escaping () -> Void = {}
     ) {
-        self.focusRequest = focusRequest
-        self.onComplete = onComplete
+        self.title = title
         self._minuteOfDay = minuteOfDay
         self.hasValue = hasValue
         self.accent = accent
-        self.isProminent = isProminent
+        self.fill = fill
+        self.isInvalid = isInvalid
+        self.alignment = alignment
+        self.focusRequest = focusRequest
+        self.onComplete = onComplete
     }
 
     var body: some View {
-        HStack(spacing: isProminent ? 5 : 4) {
-            TextField("hh", text: $hourText)
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.center)
+        let color = isInvalid ? Color.dayEditorError(for: colorScheme) : Color.primary
+
+        DayEditorFieldCard(
+            title: title,
+            accent: accent,
+            fill: fill,
+            isFocused: focusedField != nil,
+            alignment: alignment,
+            onTap: { focusedField = .hour }
+        ) {
+            DayEditorDigits(label: "\(title), Stunde", text: $hourText, color: color)
                 .focused($focusedField, equals: .hour)
-                .editorTimeInput(
-                    accent: accent,
-                    width: isProminent ? 42 : 38,
-                    font: isProminent ? .system(size: 24, weight: .semibold, design: .rounded) : .system(.subheadline, design: .rounded).weight(.semibold),
-                    verticalPadding: isProminent ? 10 : 7,
-                    cornerRadius: isProminent ? 14 : 10,
-                    tintOpacity: isProminent ? 0.09 : 0.1
-                )
                 .onChange(of: hourText) { oldValue, newValue in
                     handleTextChange(from: oldValue, to: newValue, field: .hour)
                 }
-
-            Text(":")
-                .font(isProminent ? .title3.weight(.bold) : .subheadline.weight(.bold))
-                .foregroundStyle(.secondary)
-
-            TextField("mm", text: $minuteText)
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.center)
+            DayEditorDigitText(text: ":", color: color)
+            DayEditorDigits(label: "\(title), Minute", text: $minuteText, color: color)
                 .focused($focusedField, equals: .minute)
-                .editorTimeInput(
-                    accent: accent,
-                    width: isProminent ? 42 : 38,
-                    font: isProminent ? .system(size: 22, weight: .semibold, design: .rounded) : .system(.subheadline, design: .rounded).weight(.semibold),
-                    verticalPadding: isProminent ? 10 : 7,
-                    cornerRadius: isProminent ? 14 : 10,
-                    tintOpacity: isProminent ? 0.09 : 0.1
-                )
                 .onChange(of: minuteText) { oldValue, newValue in
                     handleTextChange(from: oldValue, to: newValue, field: .minute)
                 }
@@ -2588,6 +2122,10 @@ private struct HHMMMinuteInput: View {
             focusedField = .hour
         }
         .onChange(of: minuteOfDay) { _, _ in
+            guard focusedField == nil else { return }
+            split()
+        }
+        .onChange(of: hasValue?.wrappedValue) { _, _ in
             guard focusedField == nil else { return }
             split()
         }
@@ -2694,12 +2232,12 @@ private struct HHMMMinuteInput: View {
 }
 
 private struct HHMMInputDurationEditor: View {
+    let title: String
     @Binding var seconds: Int
     let accent: Color
-    let isProminent: Bool
 
-    @State private var hourText = "00"
-    @State private var minuteText = "00"
+    @State private var hourText = ""
+    @State private var minuteText = ""
     @FocusState private var focusedField: Field?
 
     private enum Field {
@@ -2707,49 +2245,26 @@ private struct HHMMInputDurationEditor: View {
         case minute
     }
 
-    init(seconds: Binding<Int>, accent: Color, isProminent: Bool = false) {
-        self._seconds = seconds
-        self.accent = accent
-        self.isProminent = isProminent
-    }
-
     var body: some View {
-        HStack(spacing: isProminent ? 5 : 6) {
-            TextField("hh", text: $hourText)
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.center)
+        DayEditorFieldCard(
+            title: title,
+            accent: accent,
+            fill: .payScopeCard,
+            isFocused: focusedField != nil,
+            onTap: { focusedField = .hour }
+        ) {
+            DayEditorDigits(label: "\(title), Stunden", text: $hourText)
                 .focused($focusedField, equals: .hour)
-                .editorTimeInput(
-                    accent: accent,
-                    width: isProminent ? 42 : 42,
-                    font: isProminent ? .system(size: 24, weight: .semibold, design: .rounded) : .system(.subheadline, design: .rounded).weight(.semibold),
-                    verticalPadding: isProminent ? 10 : 7,
-                    cornerRadius: isProminent ? 14 : 10,
-                    tintOpacity: isProminent ? 0.09 : 0.1
-                )
                 .onChange(of: hourText) { oldValue, newValue in
                     handleTextChange(from: oldValue, to: newValue, field: .hour)
                 }
-
-            Text(":")
-                .font(isProminent ? .title3.weight(.bold) : .subheadline.weight(.bold))
-                .foregroundStyle(.secondary)
-
-            TextField("mm", text: $minuteText)
-                .keyboardType(.numberPad)
-                .multilineTextAlignment(.center)
+            DayEditorDigitText(text: ":")
+            DayEditorDigits(label: "\(title), Minuten", text: $minuteText)
                 .focused($focusedField, equals: .minute)
-                .editorTimeInput(
-                    accent: accent,
-                    width: isProminent ? 42 : 42,
-                    font: isProminent ? .system(size: 22, weight: .semibold, design: .rounded) : .system(.subheadline, design: .rounded).weight(.semibold),
-                    verticalPadding: isProminent ? 10 : 7,
-                    cornerRadius: isProminent ? 14 : 10,
-                    tintOpacity: isProminent ? 0.09 : 0.1
-                )
                 .onChange(of: minuteText) { oldValue, newValue in
                     handleTextChange(from: oldValue, to: newValue, field: .minute)
                 }
+            DayEditorDigitText(text: " h")
         }
         .onAppear { split() }
         .onChange(of: seconds) { _, _ in
@@ -2768,10 +2283,7 @@ private struct HHMMInputDurationEditor: View {
 
     private func handleTextChange(from oldValue: String, to newValue: String, field: Field) {
         // Only typing is interpreted; values set from outside stay untouched.
-        guard focusedField == field else {
-            commitValueIfReady(changedField: field)
-            return
-        }
+        guard focusedField == field else { return }
 
         let entry = TimeDigitEntry.resolve(old: oldValue, new: newValue, unit: field == .hour ? .hour : .minute)
         if entry.text != newValue {

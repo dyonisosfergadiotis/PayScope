@@ -10,12 +10,33 @@ nonisolated struct StatsMonthOverview: Sendable, Equatable {
         var id: Int { day }
     }
 
+    struct DaySegment: Sendable, Equatable, Identifiable {
+        let day: Int
+        let type: DayType
+        let seconds: Int
+        let isPlanned: Bool
+
+        var id: Int { day }
+    }
+
+    /// A calendar week, reduced to the days of the month.
     struct Week: Sendable, Equatable, Identifiable {
         let start: Date
         let number: Int
-        let seconds: Int
+        let firstDay: Int
+        var lastDay: Int
+        var segments: [DaySegment] = []
 
         var id: Date { start }
+        var seconds: Int { segments.reduce(0) { $0 + $1.seconds } }
+    }
+
+    struct TypeTotal: Sendable, Equatable, Identifiable {
+        let type: DayType
+        var seconds: Int
+        var cents: Int
+
+        var id: DayType { type }
     }
 
     struct Comparison: Sendable, Equatable {
@@ -28,10 +49,20 @@ nonisolated struct StatsMonthOverview: Sendable, Equatable {
     var totalCents = 0
     var activeDays = 0
     var daysInMonth = 30
+    /// The last day that counts as earned: today in the running month, 0 in a
+    /// future one and the whole month once it is over.
+    var earnedThroughDay = 30
+    var earnedCents = 0
+    var typeTotals: [TypeTotal] = []
+    var previousSeconds = 0
+    var previousDaysInMonth = 30
     var payPoints: [PayPoint] = []
     var previousPayPoints: [PayPoint] = []
     var comparison: Comparison?
     var weeks: [Week] = []
+
+    var isWholeMonth: Bool { earnedThroughDay == daysInMonth }
+    var hasPlannedDays: Bool { weeks.contains { $0.segments.contains(where: \.isPlanned) } }
 
     var averageSecondsPerDay: Int {
         guard activeDays > 0 else { return 0 }
@@ -66,37 +97,55 @@ nonisolated struct StatsMonthOverview: Sendable, Equatable {
         overview.totalCents = days.reduce(0) { $0 + $1.cents }
         overview.activeDays = days.filter { $0.seconds > 0 }.count
 
+        let today = earnedThroughDay(monthStart: monthStart, count: days.count, now: now, calendar: calendar)
+        overview.earnedThroughDay = today
+        overview.earnedCents = days.prefix(today).reduce(0) { $0 + $1.cents }
+        overview.previousSeconds = previousDays.reduce(0) { $0 + $1.seconds }
+        overview.previousDaysInMonth = previousDays.count
+        overview.typeTotals = DayType.allCases.compactMap { type in
+            let matching = days.filter { $0.type == type }
+            let total = TypeTotal(
+                type: type,
+                seconds: matching.reduce(0) { $0 + $1.seconds },
+                cents: matching.reduce(0) { $0 + $1.cents }
+            )
+            return total.seconds > 0 || total.cents > 0 ? total : nil
+        }
+
         let lastDay = lastShownDay(days: days, monthStart: monthStart, now: now, calendar: calendar)
         overview.payPoints = payPoints(days.prefix(lastDay))
         overview.previousPayPoints = payPoints(previousDays[...])
 
         let previousTotal = overview.previousPayPoints.last?.cents ?? 0
         if overview.totalCents > 0, previousTotal > 0 {
-            let isWholeMonth = lastDay == days.count
-            let previousCents = isWholeMonth
-                ? previousTotal
-                : overview.previousPayPoints[min(lastDay, previousDays.count)].cents
+            // Planned shifts would make a running month look better than it is.
+            let isRunning = today > 0 && today < days.count
+            let previousCents = isRunning
+                ? overview.previousPayPoints[min(today, previousDays.count)].cents
+                : previousTotal
             overview.comparison = Comparison(
-                differenceCents: overview.totalCents - previousCents,
-                throughDay: isWholeMonth ? nil : lastDay
+                differenceCents: (isRunning ? overview.earnedCents : overview.totalCents) - previousCents,
+                throughDay: isRunning ? today : nil
             )
         }
 
-        for day in days {
+        for (offset, day) in days.enumerated() {
+            let number = offset + 1
             let start = calendar.dateInterval(of: .weekOfYear, for: day.date)?.start ?? day.date
-            if let last = overview.weeks.last, last.start == start {
-                overview.weeks[overview.weeks.count - 1] = Week(
-                    start: start,
-                    number: last.number,
-                    seconds: last.seconds + day.seconds
-                )
-            } else {
+            if overview.weeks.last?.start != start {
                 overview.weeks.append(
                     Week(
                         start: start,
                         number: calendar.component(.weekOfYear, from: day.date),
-                        seconds: day.seconds
+                        firstDay: number,
+                        lastDay: number
                     )
+                )
+            }
+            overview.weeks[overview.weeks.count - 1].lastDay = number
+            if let type = day.type, day.seconds > 0 {
+                overview.weeks[overview.weeks.count - 1].segments.append(
+                    DaySegment(day: number, type: type, seconds: day.seconds, isPlanned: number > today)
                 )
             }
         }
@@ -105,6 +154,7 @@ nonisolated struct StatsMonthOverview: Sendable, Equatable {
 
     private struct DayValue {
         let date: Date
+        var type: DayType?
         let seconds: Int
         let cents: Int
     }
@@ -123,11 +173,17 @@ nonisolated struct StatsMonthOverview: Sendable, Equatable {
             }
             switch context.dayComputation(for: entry) {
             case let .ok(seconds, cents), let .warning(seconds, cents, _):
-                return DayValue(date: date, seconds: seconds, cents: cents)
+                return DayValue(date: date, type: entry.type, seconds: seconds, cents: cents)
             case .error:
                 return DayValue(date: date, seconds: 0, cents: 0)
             }
         }
+    }
+
+    private static func earnedThroughDay(monthStart: Date, count: Int, now: Date, calendar: Calendar) -> Int {
+        let monthEnd = calendar.date(byAdding: .month, value: 1, to: monthStart) ?? monthStart
+        if now >= monthEnd { return count }
+        return now >= monthStart ? calendar.component(.day, from: now) : 0
     }
 
     /// The line ends today, or at the last shift that is already planned, so its

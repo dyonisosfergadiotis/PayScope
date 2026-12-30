@@ -1,16 +1,26 @@
 PayScope 2.0.0
 
 ÄNDERUNGEN
-- Neuer Monatskalender: jede Woche als Karte, mit Stunden und Verdienst pro KW.
-- Tippe auf eine KW und sie öffnet sich als Wochenraster mit deinen Schichtzeiten.
+- Neue Monatsübersicht: ruhiges Raster, der gewählte Tag steht darunter mit Zeiten und Verdienst.
+- Tageskarte: Start und Ende mit Fortschrittsbalken und Schichtlänge, darunter Pause und Lohn. Bei der laufenden Schicht siehst du die Zeit bis zum Ende, bei der nächsten die Zeit bis zum Start.
+- Tippen auf einen Tag öffnet in Minimal und Agenda direkt den Editor. Langes Drücken auf die Tageskarte oder einen Agenda-Eintrag bietet Trinkgeld und Teilen an.
 - Agenda: der Monat als Liste zum Scrollen. Heute siehst du, wie lange deine Schicht noch läuft.
-- Kalenderlayout wählbar: Monat, Agenda oder Klassisch (Einstellungen > Kalender).
-- Stunden, Verdienst und Trinkgeld stehen in einer gemeinsamen Summenleiste.
-- Einstellungen neu sortiert und zusammengefasst, mit den aktuellen Werten auf einen Blick.
+- Kalenderlayout wählbar: Minimal, Klassisch oder Agenda (Einstellungen > Kalender).
+- Trinkgeld-Ansicht direkt über den Knopf im Kalender.
+- Statistik vergleicht den Monat mit dem Vormonat. Ein laufender Monat wird nur bis heute verglichen.
+- Tagesansicht neu: Start, Ende und Anwesenheit oben, Arbeitszeit, Pause und Lohn darunter.
+- Schichteditor öffnet sich nur so hoch wie nötig. Kategorien sind ein Schieber, das Datum steht oben und lässt sich dort per Tipp ändern, Arbeitszeit und Lohn siehst du beim Eintragen.
+- Einstellungen neu sortiert, schlichter und mit den aktuellen Werten auf einen Blick.
 - Akzentfarbe direkt in den Einstellungen wählbar.
+- Widgets neu gestaltet: laufende Schicht, nächste Schichten (auch in Groß) und Lohn mit Wochenübersicht. Für den Sperrbildschirm gibt es zusätzlich ein rundes Widget.
+- Neuer, ruhiger Startbildschirm.
+- „Neu in PayScope“ zeigt dir nach dem Update einmal die wichtigsten Änderungen.
 
 BEHOBEN
+- Die Details zu Verdienst und Stunden oben im Kalender öffnen sich jetzt nach unten.
 - Trinkgeld an einem Schichttag wurde im Kalender doppelt gezählt. Deine Monatssumme kann dadurch niedriger ausfallen als bisher.
+- Automatisch berechnete Urlaubs-, Feiertags- und Krankheitstage werden angepasst, wenn du eine frühere Schicht änderst.
+- Schalter für Live Activity und Widgets bleiben erhalten, auch wenn die Synchronisierung einmal fehlschlägt.
 
 BEKANNTE FEHLER
 - Keine bekannt. Die Version wurde aber noch nicht auf dem iPhone oder im Simulator getestet.

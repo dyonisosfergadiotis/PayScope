@@ -51,6 +51,28 @@ struct CalendarDayModel: Identifiable, Equatable {
     func seconds(for breakMode: CalendarHoursBreakMode) -> Int {
         breakMode == .withBreak ? presenceSeconds : paidSeconds
     }
+
+    /// Elapsed part of the shift, breaks included: 0 before it, 1 after it.
+    func progress(at now: Date) -> Double {
+        guard let start, let end, end > start else { return 0 }
+        return min(1, max(0, now.timeIntervalSince(start) / end.timeIntervalSince(start)))
+    }
+
+    /// Time until the running shift ends or the next one starts. Other days have none.
+    func countdownText(nextShiftStart: Date?, now: Date) -> String? {
+        guard isWorkShift, hourRange != nil, let start, let end else { return nil }
+        if start <= now, now < end { return "noch \(Self.remaining(until: end, from: now))" }
+        guard start > now, start == nextShiftStart else { return nil }
+        return "in \(Self.remaining(until: start, from: now))"
+    }
+
+    private static func remaining(until date: Date, from now: Date) -> String {
+        // Rounded up, so the last minute does not read 0:00.
+        let seconds = Int((date.timeIntervalSince(now) / 60).rounded(.up)) * 60
+        guard seconds >= 48 * 3600 else { return CalendarText.hours(seconds) + " h" }
+        let days = Calendar.current.dateComponents([.day], from: now.startOfDayLocal(), to: date.startOfDayLocal()).day ?? 0
+        return "\(days) Tagen"
+    }
 }
 
 struct CalendarPeriodTotals: Equatable {
@@ -188,6 +210,7 @@ enum CalendarText {
         formatter.numberStyle = .currency
         formatter.currencyCode = "EUR"
         formatter.maximumFractionDigits = 0
+        formatter.roundingMode = .halfUp
         return formatter
     }()
 
@@ -208,10 +231,12 @@ struct CalendarPalette {
     let stroke: Color
     private let tones: [DayType: Tone]
 
-    init(settings: Settings, environment: EnvironmentValues) {
-        let isDark = environment.colorScheme == .dark
-        let highContrast = environment.colorSchemeContrast == .increased
-        let surface = isDark ? Color(red: 0.13, green: 0.135, blue: 0.16) : .white
+    init(settings: Settings, colorScheme: ColorScheme, contrast: ColorSchemeContrast) {
+        let isDark = colorScheme == .dark
+        let highContrast = contrast == .increased
+        let surface: Color = isDark ? Color(red: 0.11, green: 0.11, blue: 0.118) : .white
+        var environment = EnvironmentValues()
+        environment.colorScheme = colorScheme
 
         func tone(_ color: Color) -> Tone {
             let fill = color.resolve(in: environment)
